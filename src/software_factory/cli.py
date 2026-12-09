@@ -20,7 +20,12 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--model", default=DEFAULT_MODEL)
     run.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh"])
     run.add_argument("--max-attempts", type=int, default=3)
+    run.add_argument("--min-coverage", type=int, default=80, help="coverage gate threshold, %%")
     run.add_argument("--demo", action="store_true", help="replay a canned run; no API calls")
+    run.add_argument(
+        "--pr", metavar="DEST",
+        help="also commit the build to DEST in this git repo on a new branch and open a PR",
+    )
     args = parser.parse_args(argv)
 
     spec = Spec.from_toml(args.spec)
@@ -33,12 +38,20 @@ def main(argv: list[str] | None = None) -> int:
 
         llm = ClaudeLLM(model=args.model, effort=args.effort)
 
-    factory = Factory(llm, max_attempts=args.max_attempts, on_event=print)
+    factory = Factory(
+        llm, max_attempts=args.max_attempts, min_coverage=args.min_coverage, on_event=print
+    )
     report = factory.run(spec, args.out)
     print(f"report: {args.out / 'factory-report.json'}")
     if report.error:
         print(report.error, file=sys.stderr)
-    return 0 if report.status == "shipped" else 1
+    if report.status != "shipped":
+        return 1
+    if args.pr:
+        from .delivery import open_pull_request
+
+        print(f"pull request: {open_pull_request(report, args.out, Path.cwd(), args.pr)}")
+    return 0
 
 
 if __name__ == "__main__":

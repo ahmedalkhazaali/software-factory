@@ -24,7 +24,7 @@ def test_demo_fixes_failing_build_and_ships(tmp_path):
 
     assert report.status == "shipped"
     first, second = report.attempts
-    assert [g.gate for g in first.gates] == ["scope", "syntax", "tests"]
+    assert [g.gate for g in first.gates] == ["scope", "syntax", "lint", "tests"]
     assert not first.passed and second.passed
     assert (tmp_path / "slugify.py").exists()
     assert json.loads((tmp_path / "factory-report.json").read_text())["status"] == "shipped"

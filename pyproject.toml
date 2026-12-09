@@ -12,11 +12,11 @@ license = "MIT"
 dependencies = [
     "anthropic>=2.19",
     "pydantic>=2.7",
-    "pytest>=8",  # the Verifier station runs generated acceptance tests with it
+    # Tools the quality gates run on generated code:
+    "pytest>=8",
+    "coverage>=7",
+    "ruff>=0.6",
 ]
-
-[project.optional-dependencies]
-dev = ["ruff>=0.6"]
 
 [project.scripts]
 factory = "software_factory.cli:main"

@@ -16,6 +16,8 @@ from .llm import LLM
 from .models import Build, Plan
 from .spec import Spec
 
+GATES = ("scope", "syntax", "lint", "tests", "coverage", "review")
+
 
 @dataclass
 class Attempt:
@@ -43,6 +45,24 @@ class RunReport:
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2)
 
+    def to_markdown(self) -> str:
+        """A human-readable summary, used as the pull request description."""
+        lines = [
+            f"## Software factory: `{self.spec}` ({self.status})", "", self.plan, "",
+            "| Attempt | " + " | ".join(GATES) + " |",
+            "|---|" + "---|" * len(GATES),
+        ]
+        for a in self.attempts:
+            verdicts = {g.gate: "pass" if g.passed else "**fail**" for g in a.gates}
+            row = " | ".join(verdicts.get(g, "-") for g in GATES)
+            lines.append(f"| {a.number} | {row} |")
+        lines += [
+            "",
+            f"{self.llm_calls} model calls, {self.input_tokens:,} input and "
+            f"{self.output_tokens:,} output tokens, {self.seconds:g}s.",
+        ]
+        return "\n".join(lines)
+
 
 class Factory:
     def __init__(
@@ -50,11 +70,13 @@ class Factory:
         llm: LLM,
         max_attempts: int = 3,
         test_timeout: float = 60,
+        min_coverage: int = 80,
         on_event: Callable[[str], None] = lambda _msg: None,
     ) -> None:
         self.llm = llm
         self.max_attempts = max_attempts
         self.test_timeout = test_timeout
+        self.min_coverage = min_coverage
         self.emit = on_event
 
     def run(self, spec: Spec, out_dir: Path) -> RunReport:
@@ -111,7 +133,9 @@ class Factory:
         yield gates.scope(built.files, plan.modules)
         yield gates.syntax(built.files)
         gates.write(workspace, built.files)
+        yield gates.lint(workspace, plan.modules)
         yield gates.tests(workspace, self.test_timeout)
+        yield gates.coverage(workspace, plan.modules, self.min_coverage)
         verdict = stations.review(self.llm, spec, plan, built)
         yield GateResult("review", verdict.approved, "\n".join(verdict.issues))
 
@@ -133,5 +157,5 @@ class Factory:
     def _ship(workspace: Path, out_dir: Path) -> None:
         shutil.copytree(
             workspace, out_dir, dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"),
+            ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", ".coverage"),
         )

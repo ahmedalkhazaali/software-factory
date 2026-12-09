@@ -6,9 +6,9 @@ and reviews it. Deterministic quality gates sit between the stations, and nothin
 ships until every gate passes.
 
 ```
-spec.toml ──► Planner ──► Builder ──► scope ─► syntax ─► tests ─► Reviewer ──► build/
-               (tests)        ▲                                       │
-                              └──────── failure feedback ◄────────────┘
+spec.toml ─► Planner ─► Builder ─► scope ─► syntax ─► lint ─► tests ─► coverage ─► Reviewer ─► build/ or PR
+             (tests)       ▲                                                          │
+                           └──────────────────── failure feedback ◄──────────────────┘
 ```
 
 Industry analysts expect most teams to work this way soon: agents carry the
@@ -23,7 +23,7 @@ This repo is a small, readable version of that idea, built around one rule:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"
+pip install -e .
 
 # Offline: replays a canned run. Attempt 1 has a real bug, the tests gate catches it,
 # and the feedback loop fixes it on attempt 2.
@@ -36,6 +36,26 @@ factory run examples/specs/rate_limiter.toml --out build/rate_limiter
 
 Each run writes the shipped code plus `factory-report.json`, which records every
 attempt, each gate's verdict, token usage and timing.
+
+Deliver as a pull request instead (run inside a git repo with a GitHub remote; needs `gh`):
+
+```bash
+factory run examples/specs/rate_limiter.toml --pr generated/rate_limiter
+```
+
+The build is committed on a new `factory/<spec>-<time>` branch in a temporary git
+worktree, so your checkout is untouched, and the PR description is the run's gate table.
+
+## Quality gates
+
+| Gate | Checks | Tool |
+|---|---|---|
+| scope | The Builder wrote exactly the planned modules: no tests, no stray or unsafe paths | Python |
+| syntax | Every file compiles | `compile()` |
+| lint | Real bugs: undefined names, unused imports, bugbear patterns | ruff |
+| tests | The Planner's acceptance tests pass | pytest |
+| coverage | Tests exercise at least 80% of the code (`--min-coverage`) | coverage.py |
+| review | A separate Claude call approves the code | Claude |
 
 ## Writing a spec
 
@@ -56,7 +76,8 @@ requirements = [
 | `src/software_factory/models.py` | Typed hand-offs between stations (Pydantic) |
 | `src/software_factory/llm.py` | `LLM` protocol: `ClaudeLLM` (structured outputs) and `ScriptedLLM` (offline) |
 | `src/software_factory/stations.py` | Planner, Builder and Reviewer prompts |
-| `src/software_factory/gates.py` | Deterministic gates: scope, syntax, tests |
+| `src/software_factory/gates.py` | Deterministic gates: scope, syntax, lint, tests, coverage |
+| `src/software_factory/delivery.py` | Opens a pull request for a shipped build |
 | `src/software_factory/pipeline.py` | The line: retries, feedback, shipping, reporting |
 | `docs/DESIGN.md` | Architecture and design decisions |
 

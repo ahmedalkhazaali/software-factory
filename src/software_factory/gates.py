@@ -53,18 +53,38 @@ def syntax(files: list[SourceFile]) -> GateResult:
     return GateResult("syntax", not errors, "\n".join(errors))
 
 
-def tests(workspace: Path, timeout: float = 60) -> GateResult:
-    """Run the acceptance tests in a subprocess, without the factory's API credentials."""
+def _run(gate: str, args: list[str], workspace: Path, timeout: float) -> GateResult:
+    """Run a Python tool in a subprocess, without the factory's API credentials."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC")}
-    cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"]
     try:
         proc = subprocess.run(
-            cmd, cwd=workspace, env=env, capture_output=True, text=True, timeout=timeout
+            [sys.executable, "-m", *args],
+            cwd=workspace, env=env, capture_output=True, text=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        return GateResult("tests", False, f"timed out after {timeout:g}s")
+        return GateResult(gate, False, f"timed out after {timeout:g}s")
     output = (proc.stdout + proc.stderr).strip()
-    return GateResult("tests", proc.returncode == 0, output[-3000:])
+    return GateResult(gate, proc.returncode == 0, output[-3000:])
+
+
+def lint(workspace: Path, modules: list[str], timeout: float = 60) -> GateResult:
+    """Real bugs only (pyflakes, bugbear, pycodestyle errors), not style taste."""
+    args = ["ruff", "check", "--isolated", "--no-cache", "--select", "E9,F,B", *modules]
+    return _run("lint", args, workspace, timeout)
+
+
+def tests(workspace: Path, timeout: float = 60) -> GateResult:
+    """Run the acceptance tests under coverage, so the coverage gate can read the data."""
+    args = ["coverage", "run", "--data-file=.coverage", "-m",
+            "pytest", "-q", "-p", "no:cacheprovider", "tests"]
+    return _run("tests", args, workspace, timeout)
+
+
+def coverage(workspace: Path, modules: list[str], minimum: int = 80) -> GateResult:
+    """The acceptance tests must exercise at least `minimum`% of the implementation."""
+    args = ["coverage", "report", "--data-file=.coverage", f"--include={','.join(modules)}",
+            f"--fail-under={minimum}", "--show-missing"]
+    return _run("coverage", args, workspace, timeout=60)
 
 
 def write(workspace: Path, files: list[SourceFile]) -> None:
