@@ -19,4 +19,5 @@ jobs:
       - run: pip install -e .
       - run: ruff check .
       - run: pytest -q
-      - run: factory run examples/specs/slugify.toml --demo --out build/slugify
+      - run: factory run evals/cases/slugify/spec.toml --demo --out build/slugify
+      - run: factory eval --demo --only slugify

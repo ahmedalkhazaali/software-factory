@@ -1,4 +1,4 @@
-"""A canned run for examples/specs/slugify.toml, so the factory can be seen working offline.
+"""A canned run for evals/cases/slugify/spec.toml, so the factory can be seen working offline.
 
 The first build has a real bug; the tests gate catches it, and the feedback loop fixes it.
 """
@@ -52,7 +52,8 @@ def slugify(text: str, max_length: int | None = None) -> str:
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     if max_length is not None and len(slug) > max_length:
-        slug = slug[: max_length + 1].rsplit("-", 1)[0]
+        cut = slug[: max_length + 1]
+        slug = cut.rsplit("-", 1)[0] if "-" in cut else slug[:max_length]
     return slug
 '''
 

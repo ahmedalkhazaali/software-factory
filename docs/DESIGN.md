@@ -77,7 +77,15 @@ The commit is made in a temporary `git worktree`, so the user's checkout and
 branch are never touched, and the PR description is the run's gate table. Humans
 then accept the work the same way they accept any change.
 
-### 8. Everything is reported
+### 8. Measured against tests it never sees
+The factory grades itself with the Planner's own tests, so a weak plan can ship
+wrong code with every gate green. `factory eval` re-grades each shipped build on
+hidden tests and reports ship rate, hidden-test pass rate, attempts and cost. The
+eval is checked too: CI runs every case's reference solution against its hidden
+tests, so a failing case always means the factory fell short, never that the
+case can't be solved.
+
+### 9. Everything is reported
 Every run, even a failed or crashed one, writes `factory-report.json`: the plan,
 each attempt's gates and details, LLM calls, tokens and wall time. That file is
 what a human reviews, and what a dashboard or CI job would consume.
@@ -97,5 +105,5 @@ what a human reviews, and what a dashboard or CI job would consume.
 - **More gates**: type checking (mypy), mutation testing, dependency and secret scanning.
 - **Parallel lines**: split large specs into independent modules and build them
   concurrently.
-- **Evals**: a set of specs with known-good solutions, to measure ship rate,
-  attempts per ship and cost per ship when prompts or models change.
+- **Bigger eval suite**: more and harder cases, several runs per case to measure
+  variance, and results tracked over time.

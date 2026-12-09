@@ -9,4 +9,4 @@ USER factory
 WORKDIR /work
 ENTRYPOINT ["factory"]
 # docker build -t software-factory .
-# docker run --rm -e ANTHROPIC_API_KEY -v "$PWD:/work" software-factory run examples/specs/slugify.toml
+# docker run --rm -e ANTHROPIC_API_KEY -v "$PWD:/work" software-factory run evals/cases/slugify/spec.toml

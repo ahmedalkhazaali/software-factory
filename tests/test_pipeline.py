@@ -6,7 +6,7 @@ from software_factory.demo import demo_llm
 from software_factory.llm import ScriptedLLM
 from software_factory.models import Build, Plan, Review, SourceFile
 
-SPEC = Spec.from_toml(Path(__file__).parents[1] / "examples/specs/slugify.toml")
+SPEC = Spec.from_toml(Path(__file__).parents[1] / "evals/cases/slugify/spec.toml")
 
 PLAN = Plan(
     summary="add",

@@ -53,7 +53,7 @@ def syntax(files: list[SourceFile]) -> GateResult:
     return GateResult("syntax", not errors, "\n".join(errors))
 
 
-def _run(gate: str, args: list[str], workspace: Path, timeout: float) -> GateResult:
+def run_tool(gate: str, args: list[str], workspace: Path, timeout: float) -> GateResult:
     """Run a Python tool in a subprocess, without the factory's API credentials."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC")}
     try:
@@ -70,21 +70,21 @@ def _run(gate: str, args: list[str], workspace: Path, timeout: float) -> GateRes
 def lint(workspace: Path, modules: list[str], timeout: float = 60) -> GateResult:
     """Real bugs only (pyflakes, bugbear, pycodestyle errors), not style taste."""
     args = ["ruff", "check", "--isolated", "--no-cache", "--select", "E9,F,B", *modules]
-    return _run("lint", args, workspace, timeout)
+    return run_tool("lint", args, workspace, timeout)
 
 
 def tests(workspace: Path, timeout: float = 60) -> GateResult:
     """Run the acceptance tests under coverage, so the coverage gate can read the data."""
     args = ["coverage", "run", "--data-file=.coverage", "-m",
             "pytest", "-q", "-p", "no:cacheprovider", "tests"]
-    return _run("tests", args, workspace, timeout)
+    return run_tool("tests", args, workspace, timeout)
 
 
 def coverage(workspace: Path, modules: list[str], minimum: int = 80) -> GateResult:
     """The acceptance tests must exercise at least `minimum`% of the implementation."""
     args = ["coverage", "report", "--data-file=.coverage", f"--include={','.join(modules)}",
             f"--fail-under={minimum}", "--show-missing"]
-    return _run("coverage", args, workspace, timeout=60)
+    return run_tool("coverage", args, workspace, timeout=60)
 
 
 def write(workspace: Path, files: list[SourceFile]) -> None:

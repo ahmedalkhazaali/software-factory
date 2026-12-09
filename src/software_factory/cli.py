@@ -1,4 +1,4 @@
-"""`factory run SPEC` - send a spec down the line."""
+"""`factory run SPEC` sends one spec down the line; `factory eval SUITE` measures the line."""
 
 from __future__ import annotations
 
@@ -11,24 +11,17 @@ from .pipeline import Factory
 from .spec import Spec
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="factory", description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
-    run = sub.add_parser("run", help="build a spec into tested, reviewed code")
-    run.add_argument("spec", type=Path, help="path to a .toml spec")
-    run.add_argument("--out", type=Path, default=Path("build"), help="output directory")
-    run.add_argument("--model", default=DEFAULT_MODEL)
-    run.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh"])
-    run.add_argument("--max-attempts", type=int, default=3)
-    run.add_argument("--min-coverage", type=int, default=80, help="coverage gate threshold, %%")
-    run.add_argument("--demo", action="store_true", help="replay a canned run; no API calls")
-    run.add_argument(
-        "--pr", metavar="DEST",
-        help="also commit the build to DEST in this git repo on a new branch and open a PR",
-    )
-    args = parser.parse_args(argv)
+def _line_options(p: argparse.ArgumentParser, out: str) -> None:
+    p.add_argument("--out", type=Path, default=Path(out), help="output directory")
+    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh"])
+    p.add_argument("--max-attempts", type=int, default=3)
+    p.add_argument("--min-coverage", type=int, default=80, help="coverage gate threshold, %%")
+    p.add_argument("--demo", action="store_true",
+                   help="replay the canned slugify run; no API calls")
 
-    spec = Spec.from_toml(args.spec)
+
+def _factory(args: argparse.Namespace, on_event=print) -> Factory:
     if args.demo:
         from .demo import demo_llm
 
@@ -37,11 +30,12 @@ def main(argv: list[str] | None = None) -> int:
         from .llm import ClaudeLLM
 
         llm = ClaudeLLM(model=args.model, effort=args.effort)
+    return Factory(llm, max_attempts=args.max_attempts, min_coverage=args.min_coverage,
+                   on_event=on_event)
 
-    factory = Factory(
-        llm, max_attempts=args.max_attempts, min_coverage=args.min_coverage, on_event=print
-    )
-    report = factory.run(spec, args.out)
+
+def _run(args: argparse.Namespace) -> int:
+    report = _factory(args).run(Spec.from_toml(args.spec), args.out)
     print(f"report: {args.out / 'factory-report.json'}")
     if report.error:
         print(report.error, file=sys.stderr)
@@ -52,6 +46,40 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"pull request: {open_pull_request(report, args.out, Path.cwd(), args.pr)}")
     return 0
+
+
+def _eval(args: argparse.Namespace) -> int:
+    from .evals import run_suite, summarize
+
+    if args.demo and args.only != ["slugify"]:
+        sys.exit("--demo has a canned run for slugify only: add --only slugify")
+    results = run_suite(lambda: _factory(args, on_event=lambda _m: None),
+                        args.suite, args.out, args.only, on_event=print)
+    print()
+    print(summarize(results, None if args.demo else args.model))
+    print(f"\nreport: {args.out / 'eval-report.json'}")
+    return 0 if results and all(r.hidden_passed for r in results) else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="factory", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    run = sub.add_parser("run", help="build a spec into tested, reviewed code")
+    run.add_argument("spec", type=Path, help="path to a .toml spec")
+    _line_options(run, "build")
+    run.add_argument(
+        "--pr", metavar="DEST",
+        help="also commit the build to DEST in this git repo on a new branch and open a PR",
+    )
+
+    ev = sub.add_parser("eval", help="run a suite of cases and grade them on hidden tests")
+    ev.add_argument("suite", type=Path, nargs="?", default=Path("evals/cases"))
+    ev.add_argument("--only", nargs="+", metavar="CASE", help="run only these cases")
+    _line_options(ev, "eval-runs")
+
+    args = parser.parse_args(argv)
+    return _run(args) if args.command == "run" else _eval(args)
 
 
 if __name__ == "__main__":

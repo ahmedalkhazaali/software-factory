@@ -27,11 +27,11 @@ pip install -e .
 
 # Offline: replays a canned run. Attempt 1 has a real bug, the tests gate catches it,
 # and the feedback loop fixes it on attempt 2.
-factory run examples/specs/slugify.toml --demo --out build/slugify
+factory run evals/cases/slugify/spec.toml --demo --out build/slugify
 
 # Live, with Claude
 ant auth login            # or set ANTHROPIC_API_KEY
-factory run examples/specs/rate_limiter.toml --out build/rate_limiter
+factory run evals/cases/rate_limiter/spec.toml --out build/rate_limiter
 ```
 
 Each run writes the shipped code plus `factory-report.json`, which records every
@@ -40,7 +40,7 @@ attempt, each gate's verdict, token usage and timing.
 Deliver as a pull request instead (run inside a git repo with a GitHub remote; needs `gh`):
 
 ```bash
-factory run examples/specs/rate_limiter.toml --pr generated/rate_limiter
+factory run evals/cases/rate_limiter/spec.toml --pr generated/rate_limiter
 ```
 
 The build is committed on a new `factory/<spec>-<time>` branch in a temporary git
@@ -57,12 +57,30 @@ worktree, so your checkout is untouched, and the PR description is the run's gat
 | coverage | Tests exercise at least 80% of the code (`--min-coverage`) | coverage.py |
 | review | A separate Claude call approves the code | Claude |
 
+## Measuring the factory
+
+```bash
+factory eval                       # every case in evals/cases, live
+factory eval --only intervals      # one case
+factory eval --demo --only slugify # offline
+```
+
+Each case in `evals/cases/<name>/` has a `spec.toml`, **hidden tests** the factory
+never sees, and a reference solution. A run that ships is graded again on the
+hidden tests. That catches the failure the factory can't see itself: a Planner
+whose acceptance tests are too weak, so a wrong build passes every gate. The
+summary reports ship rate, hidden-test pass rate, attempts, tokens and estimated
+cost. Run it before and after changing a prompt, model or gate to see whether the
+change helped. CI checks that every reference solution passes its own hidden
+tests, so the suite itself stays sound.
+
 ## Writing a spec
 
 ```toml
 name = "slugify"
 goal = "A function that turns arbitrary text into a URL slug."
 requirements = [
+  "Module slugify.py defines slugify(text, max_length=None) -> str",
   "No leading, trailing or repeated hyphens",
   "When max_length is set, the slug is cut on a word boundary",
 ]
@@ -79,6 +97,8 @@ requirements = [
 | `src/software_factory/gates.py` | Deterministic gates: scope, syntax, lint, tests, coverage |
 | `src/software_factory/delivery.py` | Opens a pull request for a shipped build |
 | `src/software_factory/pipeline.py` | The line: retries, feedback, shipping, reporting |
+| `src/software_factory/evals.py` | Eval runner and hidden-test grading |
+| `evals/cases/` | Eval cases: spec, hidden tests, reference solution |
 | `docs/DESIGN.md` | Architecture and design decisions |
 
 ## Development

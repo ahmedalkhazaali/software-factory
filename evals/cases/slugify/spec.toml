@@ -1,0 +1,11 @@
+name = "slugify"
+goal = """
+A function that turns arbitrary text into a URL slug.
+"""
+requirements = [
+    "Module slugify.py defines slugify(text, max_length=None) -> str",
+    "The result is lowercase ASCII letters and digits joined by single hyphens",
+    "Accented characters are transliterated (é becomes e); runs of any other characters become one hyphen",
+    "No leading, trailing or repeated hyphens",
+    "When max_length is set, the slug never exceeds it, and is cut on a word boundary when one fits",
+]

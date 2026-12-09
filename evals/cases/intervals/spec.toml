@@ -1,0 +1,11 @@
+name = "intervals"
+goal = """
+Merge overlapping numeric intervals, as used for calendar free/busy views.
+"""
+requirements = [
+    "Module intervals.py defines merge(intervals) -> list[tuple]",
+    "Input is any iterable of (start, end) pairs, in any order",
+    "Output is sorted by start; overlapping or touching intervals (end == next start) are merged",
+    "The input is not mutated, and an empty input returns []",
+    "A pair with start > end raises ValueError",
+]
