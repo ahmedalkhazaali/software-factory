@@ -1,0 +1,11 @@
+name = "rate_limiter"
+goal = """
+A thread-safe token-bucket rate limiter for an HTTP client.
+"""
+requirements = [
+    "TokenBucket(rate, capacity, clock=time.monotonic) refills `rate` tokens per second up to `capacity`",
+    "try_acquire(n=1) returns True and spends n tokens if available, otherwise False without blocking",
+    "The clock is injectable so tests never sleep",
+    "Concurrent try_acquire calls from many threads never overspend the bucket",
+    "Invalid arguments (non-positive rate or capacity, n > capacity) raise ValueError",
+]

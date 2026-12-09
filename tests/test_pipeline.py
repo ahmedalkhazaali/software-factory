@@ -1,0 +1,61 @@
+import json
+from pathlib import Path
+
+from software_factory import Factory, Spec
+from software_factory.demo import demo_llm
+from software_factory.llm import ScriptedLLM
+from software_factory.models import Build, Plan, Review, SourceFile
+
+SPEC = Spec.from_toml(Path(__file__).parents[1] / "examples/specs/slugify.toml")
+
+PLAN = Plan(
+    summary="add",
+    modules=["calc.py"],
+    tests=[SourceFile(path="tests/test_calc.py", content=(
+        "from calc import add\ndef test_add():\n    assert add(2, 3) == 5\n"
+    ))],
+)
+GOOD = Build(files=[SourceFile(path="calc.py", content="def add(a, b):\n    return a + b\n")],
+             notes="")
+
+
+def test_demo_fixes_failing_build_and_ships(tmp_path):
+    report = Factory(demo_llm()).run(SPEC, tmp_path)
+
+    assert report.status == "shipped"
+    first, second = report.attempts
+    assert [g.gate for g in first.gates] == ["scope", "syntax", "tests"]
+    assert not first.passed and second.passed
+    assert (tmp_path / "slugify.py").exists()
+    assert json.loads((tmp_path / "factory-report.json").read_text())["status"] == "shipped"
+
+
+def test_failure_feedback_reaches_the_builder(tmp_path):
+    llm = demo_llm()
+    Factory(llm).run(SPEC, tmp_path)
+    assert "Gate 'tests' failed" in llm.prompts[2]
+
+
+def test_builder_cannot_rewrite_the_tests(tmp_path):
+    cheat = Build(files=[*GOOD.files, SourceFile(path="tests/test_calc.py", content="")], notes="")
+    report = Factory(ScriptedLLM(PLAN, cheat), max_attempts=1).run(SPEC, tmp_path)
+
+    assert report.status == "rejected"
+    assert report.attempts[0].gates[0].gate == "scope"
+    assert not (tmp_path / "calc.py").exists()
+
+
+def test_review_rejection_triggers_another_attempt(tmp_path):
+    llm = ScriptedLLM(PLAN, GOOD, GOOD, Review(approved=False, issues=["no docstring"]),
+                      Review(approved=True, issues=[]))
+    report = Factory(llm).run(SPEC, tmp_path)
+
+    assert report.status == "shipped" and len(report.attempts) == 2
+    assert "no docstring" in llm.prompts[-2]
+
+
+def test_errors_are_reported_not_raised(tmp_path):
+    bad_plan = Plan(summary="", modules=["x.py"], tests=[SourceFile(path="../t.py", content="")])
+    report = Factory(ScriptedLLM(bad_plan)).run(SPEC, tmp_path)
+
+    assert report.status == "error" and "outside tests/" in report.error
