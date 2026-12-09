@@ -17,6 +17,7 @@ from pathlib import Path
 from . import gates
 from .gates import GateResult
 from .pipeline import Factory
+from .sandbox import Runner
 from .spec import Spec
 
 # USD per million (input, output) tokens, for the cost estimate.
@@ -41,7 +42,9 @@ def cases(suite: Path, only: list[str] | None = None) -> list[Path]:
     return [c for c in found if not only or c.name in only]
 
 
-def hidden_check(code_dir: Path, case: Path, timeout: float = 60) -> GateResult:
+def hidden_check(
+    code_dir: Path, case: Path, timeout: float = 60, runner: Runner = gates.LOCAL
+) -> GateResult:
     """Run the case's hidden tests against the given code, without its own tests."""
     with tempfile.TemporaryDirectory(prefix="factory-eval-") as tmp:
         work = Path(tmp)
@@ -51,7 +54,7 @@ def hidden_check(code_dir: Path, case: Path, timeout: float = 60) -> GateResult:
         )
         shutil.copytree(case / "hidden", work / "tests")
         args = ["pytest", "-q", "-p", "no:cacheprovider", "tests"]
-        return gates.run_tool("hidden", args, work, timeout)
+        return gates.run_tool("hidden", args, work, timeout, runner)
 
 
 def run_suite(
@@ -60,6 +63,7 @@ def run_suite(
     out: Path,
     only: list[str] | None = None,
     on_event: Callable[[str], None] = lambda _msg: None,
+    runner: Runner = gates.LOCAL,
 ) -> list[CaseResult]:
     results = []
     for case in cases(suite, only):
@@ -67,7 +71,7 @@ def run_suite(
         build_dir = out / case.name
         report = make_factory().run(Spec.from_toml(case / "spec.toml"), build_dir)
         hidden = (
-            hidden_check(build_dir, case) if report.status == "shipped"
+            hidden_check(build_dir, case, runner=runner) if report.status == "shipped"
             else GateResult("hidden", False, "not shipped")
         )
         on_event(f"   {report.status}, hidden tests {'pass' if hidden.passed else 'FAIL'}")

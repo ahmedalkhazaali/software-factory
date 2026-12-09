@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .llm import DEFAULT_MODEL
 from .pipeline import Factory
+from .sandbox import Runner, make_runner
 from .spec import Spec
 
 
@@ -17,11 +18,13 @@ def _line_options(p: argparse.ArgumentParser, out: str) -> None:
     p.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh"])
     p.add_argument("--max-attempts", type=int, default=3)
     p.add_argument("--min-coverage", type=int, default=80, help="coverage gate threshold, %%")
+    p.add_argument("--sandbox", choices=["local", "docker"], default="local",
+                   help="where gates run generated code (docker: isolated container)")
     p.add_argument("--demo", action="store_true",
                    help="replay the canned slugify run; no API calls")
 
 
-def _factory(args: argparse.Namespace, on_event=print) -> Factory:
+def _factory(args: argparse.Namespace, runner: Runner, on_event=print) -> Factory:
     if args.demo:
         from .demo import demo_llm
 
@@ -31,11 +34,11 @@ def _factory(args: argparse.Namespace, on_event=print) -> Factory:
 
         llm = ClaudeLLM(model=args.model, effort=args.effort)
     return Factory(llm, max_attempts=args.max_attempts, min_coverage=args.min_coverage,
-                   on_event=on_event)
+                   runner=runner, on_event=on_event)
 
 
 def _run(args: argparse.Namespace) -> int:
-    report = _factory(args).run(Spec.from_toml(args.spec), args.out)
+    report = _factory(args, make_runner(args.sandbox)).run(Spec.from_toml(args.spec), args.out)
     print(f"report: {args.out / 'factory-report.json'}")
     if report.error:
         print(report.error, file=sys.stderr)
@@ -53,8 +56,9 @@ def _eval(args: argparse.Namespace) -> int:
 
     if args.demo and args.only != ["slugify"]:
         sys.exit("--demo has a canned run for slugify only: add --only slugify")
-    results = run_suite(lambda: _factory(args, on_event=lambda _m: None),
-                        args.suite, args.out, args.only, on_event=print)
+    sandbox = make_runner(args.sandbox)
+    results = run_suite(lambda: _factory(args, sandbox, on_event=lambda _m: None),
+                        args.suite, args.out, args.only, on_event=print, runner=sandbox)
     print()
     print(summarize(results, None if args.demo else args.model))
     print(f"\nreport: {args.out / 'eval-report.json'}")
@@ -79,7 +83,11 @@ def main(argv: list[str] | None = None) -> int:
     _line_options(ev, "eval-runs")
 
     args = parser.parse_args(argv)
-    return _run(args) if args.command == "run" else _eval(args)
+    try:
+        return _run(args) if args.command == "run" else _eval(args)
+    except RuntimeError as e:  # setup problems, e.g. Docker or the sandbox image missing
+        print(f"error: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

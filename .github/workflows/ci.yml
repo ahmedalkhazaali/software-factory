@@ -18,6 +18,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e .
       - run: ruff check .
-      - run: pytest -q
+      - run: docker build -f sandbox.Dockerfile -t software-factory-sandbox .
+      - run: pytest -q -rs
+        env:
+          REQUIRE_SANDBOX: "1"
       - run: factory run evals/cases/slugify/spec.toml --demo --out build/slugify
       - run: factory eval --demo --only slugify
+      - run: factory eval --demo --only slugify --sandbox docker

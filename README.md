@@ -95,6 +95,7 @@ requirements = [
 | `src/software_factory/llm.py` | `LLM` protocol: `ClaudeLLM` (structured outputs) and `ScriptedLLM` (offline) |
 | `src/software_factory/stations.py` | Planner, Builder and Reviewer prompts |
 | `src/software_factory/gates.py` | Deterministic gates: scope, syntax, lint, tests, coverage |
+| `src/software_factory/sandbox.py` | Where gates run code: local subprocess or Docker container |
 | `src/software_factory/delivery.py` | Opens a pull request for a shipped build |
 | `src/software_factory/pipeline.py` | The line: retries, feedback, shipping, reporting |
 | `src/software_factory/evals.py` | Eval runner and hidden-test grading |
@@ -112,9 +113,23 @@ CI runs both on Python 3.11 and 3.12 for every push and pull request.
 
 ## Safety
 
-The tests gate **executes model-written code**. It runs in a temporary directory
-with a timeout and without `ANTHROPIC*` environment variables, but that is not a
-sandbox. Run live builds inside a container (see `Dockerfile`).
+The gates **execute model-written code**. Use `--sandbox docker` for live runs:
+
+```bash
+docker build -f sandbox.Dockerfile -t software-factory-sandbox .
+factory run evals/cases/intervals/spec.toml --sandbox docker
+factory eval --sandbox docker
+```
+
+Every lint, test, coverage and hidden-test run then happens in a throwaway
+container with no network, no environment variables from the host, a read-only
+root filesystem, dropped capabilities, and memory, CPU and process limits. Only
+the run's temporary workspace is mounted. A container that hits the timeout is
+killed. CI builds the image and checks each of these limits with escape tests.
+
+The default, `--sandbox local`, runs the same tools in a subprocess with a
+timeout and without `ANTHROPIC*` variables. It's fine for the offline demo,
+but it is not isolation.
 
 ## License
 

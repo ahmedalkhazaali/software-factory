@@ -1,4 +1,5 @@
-# Run live builds here: the tests gate executes model-written code.
+# The factory itself, as a container. Generated code is isolated by --sandbox docker
+# (see sandbox.Dockerfile), which needs a Docker daemon on the host.
 FROM python:3.12-slim
 RUN useradd --create-home factory
 WORKDIR /app

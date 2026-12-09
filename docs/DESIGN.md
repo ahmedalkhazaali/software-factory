@@ -85,7 +85,13 @@ eval is checked too: CI runs every case's reference solution against its hidden
 tests, so a failing case always means the factory fell short, never that the
 case can't be solved.
 
-### 9. Everything is reported
+### 9. Execution behind one interface
+Every gate that runs code goes through a `Runner` (`sandbox.py`). `LocalRunner` is a
+subprocess; `DockerRunner` is a locked-down container. Gates, the pipeline and the
+eval suite don't know which one they have, so a stronger sandbox (gVisor,
+Firecracker, a remote executor) slots in without touching them.
+
+### 10. Everything is reported
 Every run, even a failed or crashed one, writes `factory-report.json`: the plan,
 each attempt's gates and details, LLM calls, tokens and wall time. That file is
 what a human reviews, and what a dashboard or CI job would consume.
@@ -95,13 +101,23 @@ what a human reviews, and what a dashboard or CI job would consume.
 | Risk | Mitigation |
 |---|---|
 | Path traversal in model-chosen file names | `safe_path` rejects absolute paths, drive letters and `..` before any write |
-| Model-written code reading the factory's credentials | The tests gate strips `ANTHROPIC*` variables from the subprocess environment |
-| Runaway generated code | Test run timeout (default 60 s) |
-| Arbitrary code execution | **Not solved in-process.** Run live builds in a container or VM |
+| Model-written code reading the factory's credentials | Docker: no host environment at all. Local: `ANTHROPIC*` variables stripped |
+| Exfiltration or downloads | Docker: `--network none` |
+| Tampering outside the workspace | Docker: read-only root filesystem, only the workspace mounted, all capabilities dropped, `no-new-privileges` |
+| Fork bombs, memory or CPU exhaustion | Docker: `--pids-limit 128`, 512 MB memory, 1 CPU |
+| Runaway generated code | Timeout per gate (default 60 s); the container is killed by name, since killing the client alone leaves it running |
+| Arbitrary code execution | Contained by Docker; `--sandbox local` is **not** isolated and is meant for trusted demo code |
+
+The sandbox image (`sandbox.Dockerfile`) holds only the gate tools (pytest,
+coverage, ruff): no factory code, SDK or credentials. CI builds it and runs escape
+tests that try to reach the network, read credentials and write outside the
+workspace; CI fails if those tests are skipped.
+
+Containers share the host kernel. For hostile code at scale, use a VM-backed
+runtime such as gVisor or Firecracker behind the same `Runner` interface.
 
 ## Limits and next steps
 
-- **Sandboxing**: run the tests gate in an ephemeral container instead of a subprocess.
 - **More gates**: type checking (mypy), mutation testing, dependency and secret scanning.
 - **Parallel lines**: split large specs into independent modules and build them
   concurrently.

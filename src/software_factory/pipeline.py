@@ -14,6 +14,7 @@ from . import gates, stations
 from .gates import GateResult
 from .llm import LLM
 from .models import Build, Plan
+from .sandbox import Runner
 from .spec import Spec
 
 GATES = ("scope", "syntax", "lint", "tests", "coverage", "review")
@@ -71,8 +72,10 @@ class Factory:
         max_attempts: int = 3,
         test_timeout: float = 60,
         min_coverage: int = 80,
+        runner: Runner = gates.LOCAL,
         on_event: Callable[[str], None] = lambda _msg: None,
     ) -> None:
+        self.runner = runner
         self.llm = llm
         self.max_attempts = max_attempts
         self.test_timeout = test_timeout
@@ -133,9 +136,9 @@ class Factory:
         yield gates.scope(built.files, plan.modules)
         yield gates.syntax(built.files)
         gates.write(workspace, built.files)
-        yield gates.lint(workspace, plan.modules)
-        yield gates.tests(workspace, self.test_timeout)
-        yield gates.coverage(workspace, plan.modules, self.min_coverage)
+        yield gates.lint(workspace, plan.modules, runner=self.runner)
+        yield gates.tests(workspace, self.test_timeout, self.runner)
+        yield gates.coverage(workspace, plan.modules, self.min_coverage, self.runner)
         verdict = stations.review(self.llm, spec, plan, built)
         yield GateResult("review", verdict.approved, "\n".join(verdict.issues))
 
