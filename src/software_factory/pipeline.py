@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import gates, stations
+from . import gates, mutation, stations
 from .gates import GateResult
 from .llm import LLM
 from .models import Build, Plan
@@ -42,6 +42,7 @@ class RunReport:
     output_tokens: int = 0
     seconds: float = 0.0
     error: str = ""
+    mutation: dict = field(default_factory=dict)  # killed, total, survivors
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2)
@@ -57,6 +58,11 @@ class RunReport:
             verdicts = {g.gate: "pass" if g.passed else "**fail**" for g in a.gates}
             row = " | ".join(verdicts.get(g, "-") for g in GATES)
             lines.append(f"| {a.number} | {row} |")
+        if self.mutation.get("total"):
+            m = self.mutation
+            lines += ["", f"Test strength: the acceptance tests caught {m['killed']}/{m['total']} "
+                      f"planted bugs ({100 * m['killed'] / m['total']:.0f}%)."]
+            lines += [f"- survived: `{s}`" for s in m["survivors"][:5]]
         lines += [
             "",
             f"{self.llm_calls} model calls, {self.input_tokens:,} input and "
@@ -72,6 +78,8 @@ class Factory:
         max_attempts: int = 3,
         test_timeout: float = 60,
         min_coverage: int = 80,
+        mutants: int = 30,
+        min_mutation: int | None = None,
         runner: Runner = gates.LOCAL,
         on_event: Callable[[str], None] = lambda _msg: None,
     ) -> None:
@@ -80,6 +88,8 @@ class Factory:
         self.max_attempts = max_attempts
         self.test_timeout = test_timeout
         self.min_coverage = min_coverage
+        self.mutants = mutants
+        self.min_mutation = min_mutation
         self.emit = on_event
 
     def run(self, spec: Spec, out_dir: Path) -> RunReport:
@@ -123,8 +133,7 @@ class Factory:
                     break
 
             if attempt.passed:
-                report.status = "shipped"
-                return True
+                return self._strong_tests(plan, workspace, report)
 
         report.status = "rejected"
         return False
@@ -141,6 +150,23 @@ class Factory:
         yield gates.coverage(workspace, plan.modules, self.min_coverage, self.runner)
         verdict = stations.review(self.llm, spec, plan, built)
         yield GateResult("review", verdict.approved, "\n".join(verdict.issues))
+
+    def _strong_tests(self, plan: Plan, workspace: Path, report: RunReport) -> bool:
+        """Mutation-test the acceptance tests on the build that passed every gate. Weak tests
+        are the Planner's and the Builder may not touch them, so a low score rejects, no retry."""
+        if self.mutants > 0:
+            self.emit("mutation: planting bugs to see if the acceptance tests notice")
+            score = mutation.score(
+                workspace, plan.modules, self.runner, self.mutants, self.test_timeout
+            )
+            report.mutation = {"killed": score.killed, "total": score.total,
+                               "survivors": score.survivors}
+            self.emit(f"  {score}")
+            if self.min_mutation is not None and score.percent < self.min_mutation:
+                report.status = "rejected"
+                return False
+        report.status = "shipped"
+        return True
 
     @staticmethod
     def _check_plan(plan: Plan) -> None:

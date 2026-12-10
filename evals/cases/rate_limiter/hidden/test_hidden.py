@@ -58,3 +58,13 @@ def test_threads_never_overspend():
     for t in threads:
         t.join()
     assert len(wins) == 100
+
+
+def test_fractional_rate_and_capacity_of_one_are_valid():
+    clock = Clock()
+    bucket = TokenBucket(rate=0.5, capacity=1, clock=clock)
+    assert bucket.try_acquire()
+    clock.now = 1.0
+    assert not bucket.try_acquire()
+    clock.now = 2.0
+    assert bucket.try_acquire()

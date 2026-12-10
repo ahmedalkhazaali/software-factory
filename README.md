@@ -57,6 +57,22 @@ worktree, so your checkout is untouched, and the PR description is the run's gat
 | coverage | Tests exercise at least 80% of the code (`--min-coverage`) | coverage.py |
 | review | A separate Claude call approves the code | Claude |
 
+### Test strength: mutation testing
+
+Passing tests and high coverage don't prove the tests would catch a bug. So once a build passes
+every gate, the factory plants one small bug at a time (`<` to `<=`, `+` to `-`, `==` to `!=`,
+`and` to `or`, a constant off by one) and reruns the Planner's tests on each mutant
+([`mutation.py`](src/software_factory/mutation.py)). The score goes into the report and the PR
+description, with every bug the tests missed.
+
+The offline demo shows why it matters: its build passes the tests gate and the 80% coverage gate,
+but the tests catch only **5 of 8 planted bugs (62%)**. One survivor turns `len(slug) > max_length`
+into `>=`, which breaks a slug exactly at the limit.
+
+`--min-mutation-score 80` rejects builds whose tests catch fewer than 80% of planted bugs. There's
+no retry: the tests are the Planner's, and the Builder isn't allowed to change them. `--mutants N`
+sets how many bugs to plant (default 30, 0 to skip).
+
 ## Measuring the factory
 
 ```bash
@@ -72,7 +88,10 @@ whose acceptance tests are too weak, so a wrong build passes every gate. The
 summary reports ship rate, hidden-test pass rate, attempts, tokens and estimated
 cost. Run it before and after changing a prompt, model or gate to see whether the
 change helped. CI checks that every reference solution passes its own hidden
-tests, so the suite itself stays sound.
+tests, and that the hidden tests catch **every** planted bug in the reference, so
+the suite itself stays sound. That second check found two gaps in the hidden tests
+(nothing tested a slug exactly at its length limit, or a fractional rate limit),
+now covered. The summary also reports each build's test strength.
 
 ## Writing a spec
 
@@ -95,6 +114,7 @@ requirements = [
 | `src/software_factory/llm.py` | `LLM` protocol: `ClaudeLLM` (structured outputs) and `ScriptedLLM` (offline) |
 | `src/software_factory/stations.py` | Planner, Builder and Reviewer prompts |
 | `src/software_factory/gates.py` | Deterministic gates: scope, syntax, lint, tests, coverage |
+| `src/software_factory/mutation.py` | Mutation testing: how many planted bugs the tests catch |
 | `src/software_factory/sandbox.py` | Where gates run code: local subprocess or Docker container |
 | `src/software_factory/delivery.py` | Opens a pull request for a shipped build |
 | `src/software_factory/pipeline.py` | The line: retries, feedback, shipping, reporting |

@@ -28,11 +28,12 @@ def test_demo_fixes_failing_build_and_ships(tmp_path):
     assert not first.passed and second.passed
     assert (tmp_path / "slugify.py").exists()
     assert json.loads((tmp_path / "factory-report.json").read_text())["status"] == "shipped"
+    assert report.mutation["total"] > 0 and "Test strength" in report.to_markdown()
 
 
 def test_failure_feedback_reaches_the_builder(tmp_path):
     llm = demo_llm()
-    Factory(llm).run(SPEC, tmp_path)
+    Factory(llm, mutants=0).run(SPEC, tmp_path)
     assert "Gate 'tests' failed" in llm.prompts[2]
 
 
@@ -59,3 +60,27 @@ def test_errors_are_reported_not_raised(tmp_path):
     report = Factory(ScriptedLLM(bad_plan)).run(SPEC, tmp_path)
 
     assert report.status == "error" and "outside tests/" in report.error
+
+
+WEAK = Plan(
+    summary="add",
+    modules=["calc.py"],
+    tests=[SourceFile(path="tests/test_calc.py", content=(
+        "from calc import add\ndef test_add():\n    assert add(0, 0) == 0\n"
+    ))],
+)
+APPROVED = Review(approved=True, issues=[])
+
+
+def test_weak_acceptance_tests_are_rejected_without_a_retry(tmp_path):
+    llm = ScriptedLLM(WEAK, GOOD, APPROVED)
+    report = Factory(llm, min_mutation=80).run(SPEC, tmp_path)
+
+    assert report.status == "rejected" and len(report.attempts) == 1
+    assert report.mutation == {"killed": 0, "total": 1, "survivors": ["calc.py:2: + -> -"]}
+    assert not (tmp_path / "calc.py").exists()
+
+
+def test_weak_tests_still_ship_when_no_minimum_is_set(tmp_path):
+    report = Factory(ScriptedLLM(WEAK, GOOD, APPROVED)).run(SPEC, tmp_path)
+    assert report.status == "shipped" and report.mutation["killed"] == 0

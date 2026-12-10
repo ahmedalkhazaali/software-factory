@@ -28,3 +28,7 @@ def test_single_long_word_is_hard_cut():
 def test_never_exceeds_max_length(limit):
     slug = slugify("the quick brown fox jumps over the lazy dog", max_length=limit)
     assert len(slug) <= limit and not slug.endswith("-")
+
+
+def test_a_slug_exactly_at_the_limit_is_kept_whole():
+    assert slugify("Hello World", max_length=11) == "hello-world"

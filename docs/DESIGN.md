@@ -85,13 +85,23 @@ eval is checked too: CI runs every case's reference solution against its hidden
 tests, so a failing case always means the factory fell short, never that the
 case can't be solved.
 
-### 9. Execution behind one interface
+### 9. Test strength is measured, not assumed
+Coverage says a line ran; it doesn't say the tests would notice if it were wrong.
+After the last gate passes, `mutation.py` plants one bug at a time in the build
+(swapped operators and comparisons, constants off by one) and reruns the acceptance
+tests. The score and the surviving bugs go into the report. With
+`--min-mutation-score`, a low score rejects the run outright: weak tests are the
+Planner's, and the Builder can't fix them, so retrying the Builder would only burn
+attempts. The same tool keeps the eval suite honest: CI requires each case's hidden
+tests to catch every planted bug in its reference solution.
+
+### 10. Execution behind one interface
 Every gate that runs code goes through a `Runner` (`sandbox.py`). `LocalRunner` is a
 subprocess; `DockerRunner` is a locked-down container. Gates, the pipeline and the
 eval suite don't know which one they have, so a stronger sandbox (gVisor,
 Firecracker, a remote executor) slots in without touching them.
 
-### 10. Everything is reported
+### 11. Everything is reported
 Every run, even a failed or crashed one, writes `factory-report.json`: the plan,
 each attempt's gates and details, LLM calls, tokens and wall time. That file is
 what a human reviews, and what a dashboard or CI job would consume.
@@ -118,7 +128,9 @@ runtime such as gVisor or Firecracker behind the same `Runner` interface.
 
 ## Limits and next steps
 
-- **More gates**: type checking (mypy), mutation testing, dependency and secret scanning.
+- **More gates**: type checking (mypy), dependency and secret scanning.
+- **Close the mutation loop**: send surviving mutants back to the Planner so it can
+  strengthen its tests, instead of only rejecting the run.
 - **Parallel lines**: split large specs into independent modules and build them
   concurrently.
 - **Bigger eval suite**: more and harder cases, several runs per case to measure

@@ -35,6 +35,7 @@ class CaseResult:
     output_tokens: int
     seconds: float
     details: str = ""
+    test_strength: float | None = None  # % of planted bugs the Planner's tests caught
 
 
 def cases(suite: Path, only: list[str] | None = None) -> list[Path]:
@@ -79,6 +80,8 @@ def run_suite(
             case.name, report.status, hidden.passed, len(report.attempts), report.llm_calls,
             report.input_tokens, report.output_tokens, report.seconds,
             report.error or hidden.details,
+            100 * report.mutation["killed"] / report.mutation["total"]
+            if report.mutation.get("total") else None,
         ))
     out.mkdir(parents=True, exist_ok=True)
     (out / "eval-report.json").write_text(
@@ -94,10 +97,11 @@ def summarize(results: list[CaseResult], model: str | None = None) -> str:
     tokens_in = sum(r.input_tokens for r in results)
     tokens_out = sum(r.output_tokens for r in results)
     lines = [
-        "| Case | Status | Hidden tests | Attempts | Tokens in/out | Seconds |",
-        "|---|---|---|---|---|---|",
+        "| Case | Status | Hidden tests | Test strength | Attempts | Tokens in/out | Seconds |",
+        "|---|---|---|---|---|---|---|",
         *(
             f"| {r.case} | {r.status} | {'pass' if r.hidden_passed else '**fail**'} | "
+            f"{'-' if r.test_strength is None else f'{r.test_strength:.0f}%'} | "
             f"{r.attempts} | {r.input_tokens:,}/{r.output_tokens:,} | {r.seconds:g} |"
             for r in results
         ),

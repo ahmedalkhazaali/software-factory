@@ -18,6 +18,10 @@ def _line_options(p: argparse.ArgumentParser, out: str) -> None:
     p.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh"])
     p.add_argument("--max-attempts", type=int, default=3)
     p.add_argument("--min-coverage", type=int, default=80, help="coverage gate threshold, %%")
+    p.add_argument("--mutants", type=int, default=30,
+                   help="bugs to plant to measure the acceptance tests (0: skip)")
+    p.add_argument("--min-mutation-score", type=int, default=None,
+                   help="reject a build whose tests catch fewer than this %% of planted bugs")
     p.add_argument("--sandbox", choices=["local", "docker"], default="local",
                    help="where gates run generated code (docker: isolated container)")
     p.add_argument("--demo", action="store_true",
@@ -34,6 +38,7 @@ def _factory(args: argparse.Namespace, runner: Runner, on_event=print) -> Factor
 
         llm = ClaudeLLM(model=args.model, effort=args.effort)
     return Factory(llm, max_attempts=args.max_attempts, min_coverage=args.min_coverage,
+                   mutants=args.mutants, min_mutation=args.min_mutation_score,
                    runner=runner, on_event=on_event)
 
 

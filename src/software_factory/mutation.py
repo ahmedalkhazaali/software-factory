@@ -1,0 +1,114 @@
+"""Mutation testing: plant one small bug at a time in the code and count how many the tests catch.
+
+Coverage says the tests ran a line. A mutation score says they would notice if the line were wrong,
+which is what decides whether "the acceptance tests pass" means anything.
+"""
+
+from __future__ import annotations
+
+import ast
+import shutil
+import subprocess
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .sandbox import Runner
+
+_SWAPS: dict[type, type] = {
+    ast.Add: ast.Sub, ast.Sub: ast.Add, ast.Mult: ast.Div, ast.Div: ast.Mult,
+    ast.FloorDiv: ast.Div, ast.Mod: ast.FloorDiv,
+    ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt,
+    ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.Is: ast.IsNot, ast.IsNot: ast.Is,
+    ast.In: ast.NotIn, ast.NotIn: ast.In, ast.And: ast.Or, ast.Or: ast.And,
+}
+_SYMBOL = {
+    ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv: "//", ast.Mod: "%",
+    ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=", ast.Eq: "==", ast.NotEq: "!=",
+    ast.Is: "is", ast.IsNot: "is not", ast.In: "in", ast.NotIn: "not in",
+    ast.And: "and", ast.Or: "or",
+}
+_PYTEST = ["pytest", "-x", "-q", "-p", "no:cacheprovider", "tests"]
+
+
+@dataclass(frozen=True)
+class Mutant:
+    line: int
+    change: str
+    source: str
+
+
+@dataclass
+class Score:
+    killed: int = 0
+    total: int = 0
+    survivors: list[str] = field(default_factory=list)  # "path:line: change"
+
+    @property
+    def percent(self) -> float:
+        return 100.0 * self.killed / self.total if self.total else 100.0
+
+    def __str__(self) -> str:
+        return f"{self.killed}/{self.total} mutants caught ({self.percent:.0f}%)"
+
+
+def _sites(tree: ast.AST) -> Iterator[tuple[ast.AST, int | None]]:
+    """Every place one mutant can go, in a fixed order: (node, index of a comparison operator)."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp | ast.BoolOp) and type(node.op) in _SWAPS:
+            yield node, None
+        elif isinstance(node, ast.Compare):
+            yield from ((node, i) for i, op in enumerate(node.ops) if type(op) in _SWAPS)
+        elif isinstance(node, ast.Constant) and type(node.value) in (int, bool):
+            yield node, None
+
+
+def _apply(node: ast.AST, index: int | None) -> str:
+    if isinstance(node, ast.Constant):
+        old = node.value
+        node.value = (not old) if isinstance(old, bool) else old + 1
+        return f"{old!r} -> {node.value!r}"
+    if isinstance(node, ast.Compare):
+        old = type(node.ops[index])
+        node.ops[index] = _SWAPS[old]()
+    else:
+        old = type(node.op)
+        node.op = _SWAPS[old]()
+    return f"{_SYMBOL[old]} -> {_SYMBOL[_SWAPS[old]]}"
+
+
+def mutants(source: str) -> Iterator[Mutant]:
+    """One mutant per site; each is a fresh parse of the source with a single change."""
+    count = sum(1 for _ in _sites(ast.parse(source)))
+    for k in range(count):
+        tree = ast.parse(source)
+        node, index = list(_sites(tree))[k]
+        change = _apply(node, index)
+        yield Mutant(getattr(node, "lineno", 0), change, ast.unparse(tree))
+
+
+def score(workspace: Path, modules: list[str], runner: Runner, limit: int = 30,
+          timeout: float = 30) -> Score:
+    """Runs the workspace's tests against up to `limit` mutants, spread evenly over the modules."""
+    found = [(m, mutant) for m in modules for mutant in mutants((workspace / m).read_text("utf-8"))]
+    if len(found) > limit:
+        found = [found[i * len(found) // limit] for i in range(limit)]
+    result = Score(total=len(found))
+    originals = {m: (workspace / m).read_text("utf-8") for m in modules}
+    try:
+        for module, mutant in found:
+            for m, text in originals.items():
+                (workspace / m).write_text(mutant.source if m == module else text, "utf-8")
+            for cache in workspace.rglob("__pycache__"):  # a stale .pyc would hide the mutant
+                shutil.rmtree(cache, ignore_errors=True)
+            try:
+                caught = runner.run(_PYTEST, workspace, timeout)[0] != 0
+            except subprocess.TimeoutExpired:
+                caught = True  # the tests noticed: they hung instead of passing
+            result.killed += caught
+            if not caught:
+                result.survivors.append(f"{module}:{mutant.line}: {mutant.change}")
+    finally:
+        for m, text in originals.items():
+            (workspace / m).write_text(text, "utf-8")
+    return result
