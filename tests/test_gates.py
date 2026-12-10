@@ -47,6 +47,23 @@ def test_coverage_gate_enforces_minimum(tmp_path):
     assert not low.passed and "m.py" in low.details
 
 
+def test_tests_gate_never_runs_stale_bytecode(tmp_path):
+    """A rewrite with the same size and mtime must not be hidden by a cached .pyc."""
+    import os
+
+    def write_calc(op):
+        gates.write(tmp_path, [SourceFile(path="calc.py",
+                                          content=f"def add(a, b):\n    return a {op} b\n")])
+        os.utime(tmp_path / "calc.py", (1_700_000_000, 1_700_000_000))
+
+    test = "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+    gates.write(tmp_path, [SourceFile(path="tests/test_calc.py", content=test)])
+    write_calc("-")
+    assert not gates.tests(tmp_path).passed
+    write_calc("+")
+    assert gates.tests(tmp_path).passed
+
+
 def test_tests_gate_runs_pytest_without_api_credentials(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
     gates.write(tmp_path, [

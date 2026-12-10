@@ -28,6 +28,9 @@ class Runner(Protocol):
 class LocalRunner:
     def run(self, args: list[str], workspace: Path, timeout: float) -> tuple[int, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC")}
+        # .pyc validity is mtime (in whole seconds) plus size, so a same-size rewrite within
+        # a second would run stale code. Never write bytecode; the sandbox image does the same.
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         proc = subprocess.run(
             [sys.executable, "-m", *args],
             cwd=workspace, env=env, capture_output=True, text=True, timeout=timeout,
