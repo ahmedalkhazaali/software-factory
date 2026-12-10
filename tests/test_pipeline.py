@@ -4,7 +4,7 @@ from pathlib import Path
 from software_factory import Factory, Spec
 from software_factory.demo import demo_llm
 from software_factory.llm import ScriptedLLM
-from software_factory.models import Build, Plan, Review, SourceFile
+from software_factory.models import Build, Hardening, Plan, Review, SourceFile
 
 SPEC = Spec.from_toml(Path(__file__).parents[1] / "evals/cases/slugify/spec.toml")
 
@@ -72,9 +72,9 @@ WEAK = Plan(
 APPROVED = Review(approved=True, issues=[])
 
 
-def test_weak_acceptance_tests_are_rejected_without_a_retry(tmp_path):
+def test_weak_acceptance_tests_are_rejected_when_hardening_is_off(tmp_path):
     llm = ScriptedLLM(WEAK, GOOD, APPROVED)
-    report = Factory(llm, min_mutation=80).run(SPEC, tmp_path)
+    report = Factory(llm, min_mutation=80, harden_rounds=0).run(SPEC, tmp_path)
 
     assert report.status == "rejected" and len(report.attempts) == 1
     assert report.mutation == {"killed": 0, "total": 1, "survivors": ["calc.py:2: + -> -"]}
@@ -84,3 +84,52 @@ def test_weak_acceptance_tests_are_rejected_without_a_retry(tmp_path):
 def test_weak_tests_still_ship_when_no_minimum_is_set(tmp_path):
     report = Factory(ScriptedLLM(WEAK, GOOD, APPROVED)).run(SPEC, tmp_path)
     assert report.status == "shipped" and report.mutation["killed"] == 0
+
+
+STRONGER = Hardening(files=[SourceFile(path="tests/test_calc_more.py", content=(
+    "from calc import add\ndef test_add_nonzero():\n    assert add(2, 3) == 5\n"
+))], notes="add(2, 3) catches + -> -")
+
+
+def test_planner_hardens_weak_tests_and_the_build_ships(tmp_path):
+    llm = ScriptedLLM(WEAK, GOOD, APPROVED, STRONGER)
+    report = Factory(llm, min_mutation=80).run(SPEC, tmp_path)
+
+    assert report.status == "shipped" and len(report.attempts) == 1
+    assert report.mutation["killed"] == report.mutation["total"] == 1
+    [round_] = report.hardening
+    assert round_["tests_added"] == ["tests/test_calc_more.py"] and not round_["found_bug"]
+    assert "calc.py:2: + -> -" in llm.prompts[3]  # the Planner was told what survived
+    assert (tmp_path / "tests/test_calc_more.py").exists()
+
+
+def test_stronger_tests_send_a_wrong_build_back_to_the_builder(tmp_path):
+    wrong = Build(files=[SourceFile(path="calc.py", content="def add(a, b):\n    return a - b\n")],
+                  notes="")
+    llm = ScriptedLLM(WEAK, wrong, APPROVED, STRONGER, GOOD, APPROVED)
+    report = Factory(llm, min_mutation=80).run(SPEC, tmp_path)
+
+    assert report.status == "shipped" and len(report.attempts) == 2
+    assert report.hardening[0]["found_bug"]
+    assert "your build fails them" in llm.prompts[4]
+    assert "test_calc_more.py" in llm.prompts[4]  # the Builder now sees the new tests
+    assert (tmp_path / "calc.py").read_text().endswith("a + b\n")
+
+
+def test_hardening_cannot_edit_existing_tests(tmp_path):
+    rewrite = Hardening(files=[SourceFile(path="tests/test_calc.py", content="")], notes="")
+    report = Factory(ScriptedLLM(WEAK, GOOD, APPROVED, rewrite), min_mutation=80).run(
+        SPEC, tmp_path
+    )
+    assert report.status == "error" and "only add test files" in report.error
+
+
+def test_rejected_when_hardening_rounds_run_out(tmp_path):
+    useless = Hardening(files=[SourceFile(path="tests/test_more.py", content=(
+        "from calc import add\ndef test_zero():\n    assert add(0, 0) == 0\n"
+    ))], notes="")
+    llm = ScriptedLLM(WEAK, GOOD, APPROVED, useless)
+    report = Factory(llm, min_mutation=80, harden_rounds=1).run(SPEC, tmp_path)
+
+    assert report.status == "rejected" and len(report.hardening) == 1
+    assert report.mutation["killed"] == 0

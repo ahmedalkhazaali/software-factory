@@ -1,9 +1,9 @@
-"""The three model-driven stations. Each is one structured LLM call."""
+"""The model-driven stations. Each is one structured LLM call."""
 
 from __future__ import annotations
 
 from .llm import LLM
-from .models import Build, Plan, Review, SourceFile
+from .models import Build, Hardening, Plan, Review, SourceFile
 from .spec import Spec
 
 PLANNER_SYSTEM = """\
@@ -18,6 +18,15 @@ You are the Builder station of a software factory. Write the implementation file
 named in the plan so that the acceptance tests pass. Return every implementation file
 in full. Never create or modify anything under tests/. Use only the Python standard
 library. When given feedback from a failed attempt, fix the cause it names."""
+
+HARDENER_SYSTEM = """\
+You are the Planner station of a software factory, strengthening your own acceptance
+tests. Mutation testing planted small bugs in the implementation, one at a time, and
+your tests still passed for each bug listed. Write NEW test files under tests/ (never
+an existing file name) that would fail on each listed bug. Derive every expected value
+from the spec, not from what the current code returns: if the code is wrong, your new
+tests should fail on it. If a bug cannot change observable behavior (an equivalent
+mutant), skip it and say so in notes. Use only pytest and the standard library."""
 
 REVIEWER_SYSTEM = """\
 You are the Reviewer station of a software factory. The code already passes its
@@ -51,3 +60,13 @@ def review(llm: LLM, spec: Spec, plan: Plan, built: Build) -> Review:
         f"Implementation:\n{_files(built.files)}"
     )
     return llm.generate(system=REVIEWER_SYSTEM, prompt=prompt, schema=Review)
+
+
+def harden(llm: LLM, spec: Spec, plan: Plan, built: Build, survivors: list[str]) -> Hardening:
+    bugs = "\n".join(f"- {s}" for s in survivors)
+    prompt = (
+        f"{spec.render()}\n\nYour acceptance tests:\n{_files(plan.tests)}\n\n"
+        f"Implementation:\n{_files(built.files)}\n\n"
+        f"Planted bugs your tests did not catch (file:line: change):\n{bugs}"
+    )
+    return llm.generate(system=HARDENER_SYSTEM, prompt=prompt, schema=Hardening)

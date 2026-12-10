@@ -69,9 +69,18 @@ The offline demo shows why it matters: its build passes the tests gate and the 8
 but the tests catch only **5 of 8 planted bugs (62%)**. One survivor turns `len(slug) > max_length`
 into `>=`, which breaks a slug exactly at the limit.
 
-`--min-mutation-score 80` rejects builds whose tests catch fewer than 80% of planted bugs. There's
-no retry: the tests are the Planner's, and the Builder isn't allowed to change them. `--mutants N`
-sets how many bugs to plant (default 30, 0 to skip).
+`--min-mutation-score 80` requires the tests to catch at least 80% of planted bugs. When they
+don't, the factory sends the surviving bugs back to the **Planner**, which owns the tests, to
+write new test files that catch them. It may only add tests, never edit or delete one, so it
+can't make the score look better by weakening a test. Then:
+
+- If the new tests **fail on the current build**, they found a real bug the original tests
+  missed. The failure goes back to the Builder as feedback for its next attempt.
+- If they pass, mutation testing runs again.
+
+`--harden-rounds N` caps how many times the Planner may do this (default 2; 0 rejects at once).
+Each round is recorded in the report and the PR description. `--mutants N` sets how many bugs
+to plant (default 30, 0 to skip).
 
 ## Measuring the factory
 

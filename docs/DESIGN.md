@@ -18,7 +18,11 @@ flowchart LR
     G3 -->|pass| G4{tests}
     G4 -->|pass| G5{coverage}
     G5 -->|pass| R[Reviewer]
-    R -->|approved| Ship[build/ + factory-report.json]
+    R -->|approved| M{mutation score}
+    M -->|strong enough| Ship[build/ + factory-report.json]
+    M -->|weak: surviving bugs| H[Planner adds tests]
+    H -->|pass on build| M
+    H -->|fail on build: real bug| F
     Ship -.->|--pr| PR[pull request]
     G1 -->|fail| F[feedback]
     G2 -->|fail| F
@@ -89,11 +93,24 @@ case can't be solved.
 Coverage says a line ran; it doesn't say the tests would notice if it were wrong.
 After the last gate passes, `mutation.py` plants one bug at a time in the build
 (swapped operators and comparisons, constants off by one) and reruns the acceptance
-tests. The score and the surviving bugs go into the report. With
-`--min-mutation-score`, a low score rejects the run outright: weak tests are the
-Planner's, and the Builder can't fix them, so retrying the Builder would only burn
-attempts. The same tool keeps the eval suite honest: CI requires each case's hidden
-tests to catch every planted bug in its reference solution.
+tests. The score and the surviving bugs go into the report. The same tool keeps the
+eval suite honest: CI requires each case's hidden tests to catch every planted bug
+in its reference solution.
+
+When `--min-mutation-score` is set and the score falls short, the fix goes to whoever
+owns the problem. Weak tests are the Planner's, and the Builder can't touch them, so
+retrying the Builder would only burn attempts. Instead, the Planner gets the surviving
+bugs and writes new test files to catch them, deriving expected values from the spec,
+not from the code. The rules keep this honest:
+
+- **Add only.** The Planner can't edit or delete an existing test, because doing so
+  could raise the score by weakening a test.
+- **New tests can find real bugs.** If they fail on the current build, the build was
+  wrong in a way the first tests missed. That failure goes to the Builder as feedback
+  for its next attempt, and the new tests stay in the plan.
+- **Bounded.** After `--harden-rounds` rounds without reaching the score, the run is
+  rejected. Equivalent mutants, which change no behavior, can't be killed; the
+  Planner notes them, and a threshold below 100% leaves room for them.
 
 ### 10. Execution behind one interface
 Every gate that runs code goes through a `Runner` (`sandbox.py`). `LocalRunner` is a
@@ -129,8 +146,6 @@ runtime such as gVisor or Firecracker behind the same `Runner` interface.
 ## Limits and next steps
 
 - **More gates**: type checking (mypy), dependency and secret scanning.
-- **Close the mutation loop**: send surviving mutants back to the Planner so it can
-  strengthen its tests, instead of only rejecting the run.
 - **Parallel lines**: split large specs into independent modules and build them
   concurrently.
 - **Bigger eval suite**: more and harder cases, several runs per case to measure

@@ -1,4 +1,5 @@
-"""The assembly line: plan -> (build -> gates -> review) until shipped or out of attempts."""
+"""The assembly line: plan -> (build -> gates -> review -> mutation) until shipped or out of tries.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from pathlib import Path
 from . import gates, mutation, stations
 from .gates import GateResult
 from .llm import LLM
-from .models import Build, Plan
+from .models import Build, Plan, SourceFile
 from .sandbox import Runner
 from .spec import Spec
 
@@ -43,6 +44,7 @@ class RunReport:
     seconds: float = 0.0
     error: str = ""
     mutation: dict = field(default_factory=dict)  # killed, total, survivors
+    hardening: list[dict] = field(default_factory=list)  # one entry per test-hardening round
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2)
@@ -63,6 +65,10 @@ class RunReport:
             lines += ["", f"Test strength: the acceptance tests caught {m['killed']}/{m['total']} "
                       f"planted bugs ({100 * m['killed'] / m['total']:.0f}%)."]
             lines += [f"- survived: `{s}`" for s in m["survivors"][:5]]
+        for h in self.hardening:
+            outcome = "exposed a bug in the build" if h["found_bug"] else "passed on the build"
+            lines.append(f"- hardening round {h['round']} (score was {h['score_before']:g}%): "
+                         f"added {', '.join(h['tests_added'])}, which {outcome}")
         lines += [
             "",
             f"{self.llm_calls} model calls, {self.input_tokens:,} input and "
@@ -80,10 +86,12 @@ class Factory:
         min_coverage: int = 80,
         mutants: int = 30,
         min_mutation: int | None = None,
+        harden_rounds: int = 2,
         runner: Runner = gates.LOCAL,
         on_event: Callable[[str], None] = lambda _msg: None,
     ) -> None:
         self.runner = runner
+        self.harden_rounds = harden_rounds
         self.llm = llm
         self.max_attempts = max_attempts
         self.test_timeout = test_timeout
@@ -113,7 +121,7 @@ class Factory:
 
     def _run(self, spec: Spec, workspace: Path, report: RunReport) -> bool:
         self.emit("planner: designing modules and acceptance tests")
-        plan = stations.plan(self.llm, spec)
+        plan = stations.plan(self.llm, spec).model_copy(deep=True)  # the run extends it
         self._check_plan(plan)
         report.plan = plan.summary
         gates.write(workspace, plan.tests)
@@ -133,7 +141,10 @@ class Factory:
                     break
 
             if attempt.passed:
-                return self._strong_tests(plan, workspace, report)
+                verdict, feedback = self._strong_tests(spec, plan, built, workspace, report)
+                if verdict is not None:
+                    report.status = "shipped" if verdict else "rejected"
+                    return verdict
 
         report.status = "rejected"
         return False
@@ -151,10 +162,18 @@ class Factory:
         verdict = stations.review(self.llm, spec, plan, built)
         yield GateResult("review", verdict.approved, "\n".join(verdict.issues))
 
-    def _strong_tests(self, plan: Plan, workspace: Path, report: RunReport) -> bool:
-        """Mutation-test the acceptance tests on the build that passed every gate. Weak tests
-        are the Planner's and the Builder may not touch them, so a low score rejects, no retry."""
-        if self.mutants > 0:
+    def _strong_tests(
+        self, spec: Spec, plan: Plan, built: Build, workspace: Path, report: RunReport
+    ) -> tuple[bool | None, str | None]:
+        """Mutation-test the acceptance tests on a build that passed every gate.
+
+        Weak tests are the Planner's, so the Planner strengthens them, up to
+        `harden_rounds` times. Returns (True, None) to ship, (False, None) to reject, or
+        (None, feedback) when the stronger tests expose a bug the Builder must fix.
+        """
+        if self.mutants <= 0:
+            return True, None
+        while True:
             self.emit("mutation: planting bugs to see if the acceptance tests notice")
             score = mutation.score(
                 workspace, plan.modules, self.runner, self.mutants, self.test_timeout
@@ -162,11 +181,43 @@ class Factory:
             report.mutation = {"killed": score.killed, "total": score.total,
                                "survivors": score.survivors}
             self.emit(f"  {score}")
-            if self.min_mutation is not None and score.percent < self.min_mutation:
-                report.status = "rejected"
-                return False
-        report.status = "shipped"
-        return True
+            if self.min_mutation is None or score.percent >= self.min_mutation:
+                return True, None
+            if len(report.hardening) >= self.harden_rounds:
+                return False, None
+
+            self.emit("planner: strengthening the acceptance tests")
+            patch = stations.harden(self.llm, spec, plan, built, score.survivors)
+            self._check_new_tests(patch.files, plan)
+            gates.write(workspace, patch.files)
+            plan.tests.extend(patch.files)
+            rerun = gates.tests(workspace, self.test_timeout, self.runner)
+            report.hardening.append({
+                "round": len(report.hardening) + 1,
+                "score_before": round(score.percent, 1),
+                "tests_added": [f.path for f in patch.files],
+                "found_bug": not rerun.passed,
+                "notes": patch.notes,
+            })
+            if not rerun.passed:
+                self.emit("  the stronger tests fail on this build: back to the builder")
+                return None, (
+                    "The Planner added tests to catch bugs the original tests missed, "
+                    f"and your build fails them:\n{rerun.details}"
+                )
+
+    @staticmethod
+    def _check_new_tests(files: list[SourceFile], plan: Plan) -> None:
+        """Hardening may only add test files: editing or deleting one could weaken it."""
+        existing = {str(gates.safe_path(t.path)) for t in plan.tests}
+        for f in files:
+            p = gates.safe_path(f.path)
+            if p is None or p.parts[0] != "tests" or not p.name.endswith(".py"):
+                raise ValueError(f"hardening wrote outside tests/: {f.path!r}")
+            if str(p) in existing:
+                raise ValueError(f"hardening may only add test files, not edit {f.path!r}")
+        if not files:
+            raise ValueError("hardening added no tests")
 
     @staticmethod
     def _check_plan(plan: Plan) -> None:

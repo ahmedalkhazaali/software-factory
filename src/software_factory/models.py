@@ -19,6 +19,12 @@ class Build(BaseModel):
     notes: str = Field(description="What changed since the last attempt and why.")
 
 
+class Hardening(BaseModel):
+    files: list[SourceFile] = Field(description="New test files under tests/; never existing ones.")
+    notes: str = Field(description="Which planted bugs the new tests catch, and any judged "
+                                   "equivalent (no observable change) and skipped.")
+
+
 class Review(BaseModel):
     approved: bool
     issues: list[str] = Field(description="Blocking problems; empty when approved.")
