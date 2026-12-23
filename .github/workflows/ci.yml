@@ -37,5 +37,5 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
       - run: mypy
-      - run: pytest -q -rs
+      - run: pytest -q -rs -n auto
       - run: factory run evals/cases/slugify/spec.toml --demo --out build/slugify
