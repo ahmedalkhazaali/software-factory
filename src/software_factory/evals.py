@@ -10,17 +10,24 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from math import comb, sqrt
 from pathlib import Path
+from typing import Protocol
 
 from . import gates
+from .comparison import compare
 from .errors import InfrastructureError
 from .gates import GateResult
-from .pipeline import Factory
+from .models import SourceFile
+from .pipeline import RunReport
 from .sandbox import Runner
 from .spec import Spec
+from .stats import pass_at_k, pass_hat_k, wilson
+
+# Runs that ended for a reason that says nothing about the code.
+UNCOUNTED = {"infrastructure error", "over budget"}
 
 
 @dataclass
@@ -37,6 +44,10 @@ class CaseResult:
     test_strength: float | None = None  # % of planted bugs the Planner's tests caught
     cost_usd: float | None = 0.0
     trial: int = 1
+    arm: str = "factory"  # factory | one call
+    refused_correct: bool = False  # rejected, but the last build passes the hidden tests
+    tests_accept_reference: bool | None = None  # None: not checked
+    test_problems: str = ""  # how the Planner's tests fail the reference solution
 
     @property
     def shipped_wrong(self) -> bool:
@@ -66,76 +77,113 @@ def hidden_check(
         return gates.run_pytest("hidden", work, timeout, runner)
 
 
+class Line(Protocol):
+    """An arm of the eval: something that turns a spec into a build."""
+
+    def run(self, spec: Spec, out_dir: Path) -> RunReport: ...
+
+
 def run_suite(
-    make_factory: Callable[[], Factory],
+    make_factory: Callable[[], Line],
     suite: Path,
     out: Path,
     only: list[str] | None = None,
     on_event: Callable[[str], None] = lambda _msg: None,
     runner: Runner = gates.LOCAL,
     trials: int = 1,
+    make_baseline: Callable[[], Line] | None = None,
 ) -> list[CaseResult]:
     """Run every case `trials` times. Each run gets a new factory, workspace and output directory.
 
-    Trials are the outer loop, so if the budget runs out every case has had about as many. Two
-    infrastructure errors in a row also stop the suite, since the next run would hit the same wall.
+    Trials are the outer loop and the arms take turns, so if the budget runs out every case and arm
+    has had about as many. Two infrastructure errors in a row also stop the suite, since the next
+    run would hit the same wall.
     """
+    arms = [("factory", make_factory)]
+    if make_baseline:
+        arms.append(("one call", make_baseline))
+    schedule = [
+        (trial, case, *arm)
+        for trial in range(1, trials + 1)
+        for n, case in enumerate(cases(suite, only))
+        for arm in (arms if (trial + n) % 2 else reversed(arms))
+    ]
     results: list[CaseResult] = []
-    schedule = [(trial, case) for trial in range(1, trials + 1) for case in cases(suite, only)]
-    for trial, case in schedule:
-        on_event(f"== {case.name}" + (f" (trial {trial}/{trials})" if trials > 1 else ""))
-        build_dir = out / case.name / f"trial-{trial}" if trials > 1 else out / case.name
-        report = make_factory().run(Spec.from_toml(case / "spec.toml"), build_dir)
-        if report.status == "over budget":  # not a verdict on the factory, so not a result
-            on_event(f"   stopped: {report.error}; {len(results)} of {len(schedule)} runs finished")
-            break
-        hidden = GateResult("hidden", False, "not shipped")
-        if report.status == "shipped":
-            try:
-                hidden = hidden_check(build_dir, report.files, case, runner=runner)
-            except InfrastructureError as e:
-                report.status, report.error = "infrastructure error", str(e)
-        if report.error:
-            on_event(f"   {report.status}: {report.error.splitlines()[0]}")
-        else:
-            on_event(f"   {report.status}, hidden tests {'pass' if hidden.passed else 'FAIL'}")
-        results.append(CaseResult(
-            case.name, report.status, hidden.passed, len(report.attempts), report.llm_calls,
-            report.input_tokens, report.output_tokens, report.seconds,
-            report.error or hidden.details,
-            100 * report.mutation["killed"] / report.mutation["total"]
-            if report.mutation.get("total") else None,
-            report.cost_usd, trial,
-        ))
+    for trial, case, arm, make in schedule:
+        labels = [f"trial {trial}/{trials}"] * (trials > 1) + [arm] * (len(arms) > 1)
+        on_event(f"== {case.name}" + (f" ({', '.join(labels)})" if labels else ""))
+        build_dir = (out if arm == "factory" else out / "one-call") / case.name
+        if trials > 1:
+            build_dir /= f"trial-{trial}"
+        result = _run_case(make(), case, build_dir, runner)
+        result.arm, result.trial = arm, trial
+        results.append(result)
         # After every run, so a crash or Ctrl+C doesn't lose the ones already paid for.
         (out / "eval-report.json").write_text(
             json.dumps([asdict(r) for r in results], indent=2), encoding="utf-8"
         )
+        if result.status in ("shipped", "rejected"):
+            on_event(f"   {result.status}, hidden tests "
+                     f"{'pass' if result.hidden_passed else 'FAIL'}")
+        else:
+            on_event(f"   {result.status}: {result.details.splitlines()[0]}")
+        done = f"{sum(r.status not in UNCOUNTED for r in results)} of {len(schedule)} runs finished"
+        if result.status == "over budget":
+            on_event(f"   stopped: the budget is spent; {done}")
+            break
         if [r.status for r in results[-2:]] == ["infrastructure error"] * 2:
-            on_event(f"   stopped after two infrastructure errors in a row; "
-                     f"{len(results)} of {len(schedule)} runs tried")
+            on_event(f"   stopped after two infrastructure errors in a row; {done}")
             break
     return results
 
 
-def pass_at_k(passes: int, trials: int, k: int) -> float:
-    """Chance that at least one of k runs is correct. Unbiased for `passes` out of `trials`:
-    the share of k-run subsets with a pass in them."""
-    return 1 - comb(trials - passes, k) / comb(trials, k)
+def _run_case(line: Line, case: Path, build_dir: Path, runner: Runner) -> CaseResult:
+    report = line.run(Spec.from_toml(case / "spec.toml"), build_dir)
+    result = CaseResult(
+        case.name, report.status, False, len(report.attempts), report.llm_calls,
+        report.input_tokens, report.output_tokens, report.seconds, report.error,
+        100 * report.mutation["killed"] / report.mutation["total"]
+        if report.mutation.get("total") else None,
+        report.cost_usd,
+    )
+    try:
+        if report.status == "shipped":
+            hidden = hidden_check(build_dir, report.files, case, runner=runner)
+            result.hidden_passed, result.details = hidden.passed, hidden.details
+        elif report.status == "rejected":
+            result.details = "not shipped"
+            result.refused_correct = _refused_correct(report, case, runner)
+        if report.status in ("shipped", "rejected"):
+            _audit_tests(result, report, case, runner)
+    except InfrastructureError as e:
+        result.status, result.details = "infrastructure error", str(e)
+    return result
 
 
-def pass_hat_k(passes: int, trials: int, k: int) -> float:
-    """pass^k, the chance that all k runs are correct, estimated the same way."""
-    return comb(passes, k) / comb(trials, k)
+def _refused_correct(report: RunReport, case: Path, runner: Runner) -> bool:
+    """Would the last build the factory refused have passed the hidden tests?"""
+    last = report.attempts[-1]
+    if any(g.gate in ("scope", "syntax") and not g.passed for g in last.gates):
+        return False
+    with tempfile.TemporaryDirectory(prefix="factory-eval-", ignore_cleanup_errors=True) as tmp:
+        gates.write(Path(tmp), [SourceFile(path=p, content=c) for p, c in last.files.items()])
+        return hidden_check(Path(tmp), list(last.files), case, runner=runner).passed
 
 
-def wilson(passes: int, trials: int) -> tuple[float, float]:
-    """95% Wilson score interval for a pass rate; unlike p +/- 2 SE, sound for a few trials."""
-    z = 1.96
-    p, z2n = passes / trials, z * z / trials
-    middle = p + z2n / 2
-    spread = z * sqrt(p * (1 - p) / trials + z2n / (4 * trials))
-    return max(0.0, (middle - spread) / (1 + z2n)), min(1.0, (middle + spread) / (1 + z2n))
+def _audit_tests(result: CaseResult, report: RunReport, case: Path, runner: Runner) -> None:
+    """Run the Planner's tests on the reference solution, which is known to be right. Tests that
+    fail it would reject any correct build that behaves the same way."""
+    if not report.tests:
+        return
+    reference = {p.name: p.read_text("utf-8") for p in (case / "reference").glob("*.py")}
+    with tempfile.TemporaryDirectory(prefix="factory-eval-", ignore_cleanup_errors=True) as tmp:
+        files = {**report.tests, **reference}
+        gates.write(Path(tmp), [SourceFile(path=p, content=c) for p, c in files.items()])
+        audit = gates.run_pytest("tests", Path(tmp), 60, runner)
+    if audit.passed:
+        result.tests_accept_reference = True
+    elif set(report.modules) <= reference.keys():  # else they may test a module only the plan has
+        result.tests_accept_reference, result.test_problems = False, audit.details
 
 
 def plan_k(trials: int, k: int | None) -> int:
@@ -150,33 +198,52 @@ def plan_k(trials: int, k: int | None) -> int:
 def summarize(results: list[CaseResult], k: int = 1) -> str:
     """Rates cover the runs that say something about the factory. An API or Docker failure doesn't:
     counting it as a wrong build would make an outage look like a worse model."""
-    everything, results = results, [r for r in results if r.status != "infrastructure error"]
-    n, lost = len(results), len(everything) - len(results)
-    note = (f"{lost} run{'s' * (lost > 1)} hit an infrastructure error and "
-            f"{'are' if lost > 1 else 'is'} not counted.")
-    if not n:
-        return f"No runs finished. {note}" if lost else "No runs finished."
-    shipped = sum(r.status == "shipped" for r in results)
-    correct = sum(r.hidden_passed for r in results)
-    wrong = sum(r.shipped_wrong for r in results)
-    errors = sum(r.status == "error" for r in results)
+    counted = [r for r in results if r.status not in UNCOUNTED]
+    runs = [r for r in counted if r.arm == "factory"]
+    lines = _rates(runs, k) if runs else ["No runs finished."]
+    if any(r.arm != "factory" for r in results):
+        lines += ["", compare(counted), ""]
+    lost = sum(r.status == "infrastructure error" for r in results)
+    if lost:
+        lines.append(f"{lost} run{'s' * (lost > 1)} hit an infrastructure error and "
+                     f"{'are' if lost > 1 else 'is'} not counted.")
+    if any(r.status == "over budget" for r in results):
+        lines.append("1 run was cut off by the budget and is not counted. Long runs that keep "
+                     "failing are the likeliest to be cut off, so the rates may be too high.")
+    costs = [r.cost_usd for r in results if r.cost_usd is not None]
+    if len(costs) < len(results):
+        lines.append("Estimated cost: unknown (a model without a listed price answered).")
+    elif sum(costs):
+        lines.append(f"Estimated cost of every run, counted or not: ${sum(costs):.2f}.")
+    return "\n".join(lines)
+
+
+def _rates(runs: list[CaseResult], k: int) -> list[str]:
+    n = len(runs)
+    shipped = sum(r.status == "shipped" for r in runs)
+    correct = sum(r.hidden_passed for r in runs)
+    wrong = sum(r.shipped_wrong for r in runs)
+    errors = sum(r.status == "error" for r in runs)
     lines = [
-        *(_per_trial(results, k) if max(r.trial for r in results) > 1 else _per_run(results)),
+        *(_per_trial(runs, k) if max(r.trial for r in runs) > 1 else _per_run(runs)),
         "",
         f"Shipped {shipped}/{n} ({shipped / n:.0%}); "
         f"correct on hidden tests {correct}/{n} ({correct / n:.0%}).",
         f"Shipped but wrong: {wrong}/{n} ({wrong / n:.0%}).",
     ]
+    if rejected := [r for r in runs if r.status == "rejected"]:
+        lines.append(f"Refused though correct: {sum(r.refused_correct for r in rejected)} of "
+                     f"{len(rejected)} rejected builds pass the hidden tests.")
+    if audited := [r for r in runs if r.tests_accept_reference is not None]:
+        bad = [r for r in audited if not r.tests_accept_reference]
+        by_status = Counter(r.status for r in bad)
+        lines.append(
+            f"Acceptance tests that fail the reference solution: {len(bad)}/{len(audited)} runs"
+            + (f" ({by_status['rejected']} rejected, {by_status['shipped']} shipped). They demand "
+               "something wrong, or something the spec leaves open." if bad else "."))
     if errors:
         lines.append(f"{errors} of the runs ended in an error; they count as failures above.")
-    if lost:
-        lines.append(note)
-    costs = [r.cost_usd for r in everything if r.cost_usd is not None]
-    if len(costs) < len(everything):
-        lines.append("Estimated cost: unknown (a model without a listed price answered).")
-    elif sum(costs):
-        lines.append(f"Estimated cost: ${sum(costs):.2f}.")
-    return "\n".join(lines)
+    return lines
 
 
 def _per_run(results: list[CaseResult]) -> list[str]:

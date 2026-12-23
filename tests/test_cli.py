@@ -53,6 +53,14 @@ def test_pr_needs_the_gh_cli(tmp_path, monkeypatch, capsys):
     assert not out.exists()
 
 
+def test_eval_compares_the_arms(tmp_path, capsys):
+    assert main(["eval", "--demo", "--only", "slugify", "--baseline", "--mutants", "0",
+                 "--out", str(tmp_path)]) == 0  # only the single call's build is wrong
+    printed = capsys.readouterr().out
+    assert "The factory against one call: 1 run each" in printed
+    assert "measures nothing" in printed
+
+
 @pytest.fixture
 def no_credentials(tmp_path, monkeypatch):
     for name in list(os.environ):

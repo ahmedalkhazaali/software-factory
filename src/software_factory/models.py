@@ -19,6 +19,10 @@ class Build(BaseModel):
     notes: str = Field(description="What changed since the last attempt and why.")
 
 
+class Answer(BaseModel):
+    files: list[SourceFile] = Field(description="Every module the spec names, in full.")
+
+
 class Hardening(BaseModel):
     files: list[SourceFile] = Field(description="New test files under tests/; never existing ones.")
     notes: str = Field(description="Which planted bugs the new tests catch, and any judged "

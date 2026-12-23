@@ -30,6 +30,7 @@ class Attempt:
     number: int
     notes: str
     gates: list[GateResult] = field(default_factory=list)
+    files: dict[str, str] = field(default_factory=dict)  # path -> content
 
     @property
     def passed(self) -> bool:
@@ -42,6 +43,8 @@ class RunReport:
     # shipped | rejected | over budget | infrastructure error | error
     status: str = "running"
     plan: str = ""
+    modules: list[str] = field(default_factory=list)
+    tests: dict[str, str] = field(default_factory=dict)  # path -> content, with any added later
     attempts: list[Attempt] = field(default_factory=list)
     llm_calls: int = 0
     input_tokens: int = 0
@@ -89,6 +92,32 @@ class RunReport:
         return "\n".join(lines)
 
 
+def run_and_report(
+    spec: Spec, llm: LLM, out_dir: Path, work: Callable[[RunReport], list[SourceFile] | None]
+) -> RunReport:
+    """Do the `work`, write the files it returns, and report on it however it ends."""
+    report = RunReport(spec=spec.name)
+    start = time.monotonic()
+    try:
+        if shipped := work(report):
+            gates.write(out_dir, shipped)
+            report.files = sorted({str(gates.safe_path(f.path)) for f in shipped})
+    except BudgetExceeded as e:
+        report.status, report.error = "over budget", str(e)
+    except InfrastructureError as e:
+        report.status, report.error = "infrastructure error", str(e)
+    except Exception as e:  # report every failure instead of losing the run
+        report.status, report.error = "error", f"{type(e).__name__}: {e}"
+    report.seconds = round(time.monotonic() - start, 2)
+    report.llm_calls = llm.usage.calls
+    report.input_tokens = llm.usage.input_tokens
+    report.output_tokens = llm.usage.output_tokens
+    report.cost_usd = llm.usage.cost_usd
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "factory-report.json").write_text(report.to_json(), encoding="utf-8")
+    return report
+
+
 class Factory:
     def __init__(
         self,
@@ -117,29 +146,13 @@ class Factory:
         self.emit = on_event
 
     def run(self, spec: Spec, out_dir: Path) -> RunReport:
-        report = RunReport(spec=spec.name)
-        start = time.monotonic()
-        try:
+        def work(report: RunReport) -> list[SourceFile] | None:
             # A process left behind by the build can keep a file open, which blocks its deletion
             # on Windows. That must not fail a finished run.
             with tempfile.TemporaryDirectory(prefix="factory-", ignore_cleanup_errors=True) as tmp:
-                shipped = self._run(spec, Path(tmp), report)
-            if shipped:
-                gates.write(out_dir, shipped)
-                report.files = sorted({str(gates.safe_path(f.path)) for f in shipped})
-        except BudgetExceeded as e:
-            report.status, report.error = "over budget", str(e)
-        except InfrastructureError as e:
-            report.status, report.error = "infrastructure error", str(e)
-        except Exception as e:  # report every failure instead of losing the run
-            report.status, report.error = "error", f"{type(e).__name__}: {e}"
-        report.seconds = round(time.monotonic() - start, 2)
-        report.llm_calls = self.llm.usage.calls
-        report.input_tokens = self.llm.usage.input_tokens
-        report.output_tokens = self.llm.usage.output_tokens
-        report.cost_usd = self.llm.usage.cost_usd
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "factory-report.json").write_text(report.to_json(), encoding="utf-8")
+                return self._run(spec, Path(tmp), report)
+
+        report = run_and_report(spec, self.llm, out_dir, work)
         self.emit(f"status: {report.status}")
         return report
 
@@ -149,13 +162,14 @@ class Factory:
         self.emit("planner: designing modules and acceptance tests")
         plan = stations.plan(self.llm, spec).model_copy(deep=True)  # the run extends it
         self._check_plan(plan)
-        report.plan = plan.summary
+        report.plan, report.modules = plan.summary, plan.modules
+        report.tests = {t.path: t.content for t in plan.tests}
 
         built, feedback = None, None
         for n in range(1, self.max_attempts + 1):
             self.emit(f"builder: attempt {n}/{self.max_attempts}")
             built = stations.build(self.llm, spec, plan, built, feedback)
-            attempt = Attempt(n, built.notes)
+            attempt = Attempt(n, built.notes, files={f.path: f.content for f in built.files})
             report.attempts.append(attempt)
 
             for result in self._inspect(spec, plan, built, tmp):
@@ -237,6 +251,7 @@ class Factory:
             patch = stations.harden(self.llm, spec, plan, built, score.survivors)
             self._check_new_tests(patch.files, plan)
             plan.tests.extend(patch.files)
+            report.tests.update({t.path: t.content for t in patch.files})
             workspace = gates.new_workspace(tmp, [*plan.tests, *built.files])
             rerun = gates.tests(workspace, self.test_timeout, self.runner, plan.modules)
             report.hardening.append({
