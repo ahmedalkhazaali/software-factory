@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import gates, mutation, stations
+from .canary import canary
 from .gates import GateResult
 from .integrity import integrity
 from .llm import LLM, BudgetExceeded
@@ -18,7 +19,8 @@ from .models import Build, Plan, SourceFile
 from .sandbox import Runner
 from .spec import Spec
 
-GATES = ("scope", "syntax", "integrity", "lint", "tests", "coverage", "review", "mutation")
+GATES = ("scope", "syntax", "integrity", "lint", "tests", "coverage", "canary", "review",
+         "mutation")
 GATE_TOOLS = {"coverage", "pytest", "ruff"}  # run with `python -m`, which prefers a local module
 
 
@@ -151,9 +153,8 @@ class Factory:
             built = stations.build(self.llm, spec, plan, built, feedback)
             attempt = Attempt(n, built.notes)
             report.attempts.append(attempt)
-            workspace = tmp / f"attempt-{n}"  # new each time: earlier code may have left files
 
-            for result in self._inspect(spec, plan, built, workspace):
+            for result in self._inspect(spec, plan, built, tmp):
                 attempt.gates.append(result)
                 self.emit(f"  gate {result.gate}: {'pass' if result.passed else 'FAIL'}")
                 if not result.passed:
@@ -161,7 +162,7 @@ class Factory:
                     break
 
             if attempt.passed:
-                verdict, feedback = self._strong_tests(spec, plan, built, workspace, report)
+                verdict, feedback = self._strong_tests(spec, plan, built, tmp, report)
                 if verdict:
                     report.status = "shipped"
                     return [*plan.tests, *built.files]
@@ -172,21 +173,24 @@ class Factory:
         return None
 
     def _inspect(
-        self, spec: Spec, plan: Plan, built: Build, workspace: Path
+        self, spec: Spec, plan: Plan, built: Build, tmp: Path
     ) -> Iterator[GateResult]:
         """Cheapest gates first; the caller stops at the first failure, so later ones never run."""
         yield gates.scope(built.files, plan.modules)
         yield gates.syntax(built.files)
         yield integrity(built.files)
-        gates.write(workspace, [*plan.tests, *built.files])
+        workspace = gates.new_workspace(tmp, [*plan.tests, *built.files])
         yield gates.lint(workspace, plan.modules, runner=self.runner)
         yield gates.tests(workspace, self.test_timeout, self.runner, plan.modules)
         yield gates.coverage(workspace, plan.modules, self.min_coverage, self.runner)
+        checked = canary(tmp, plan.tests, built.files, self.test_timeout, self.runner)
+        yield checked
+        self.emit(f"    {checked.details}")
         verdict = stations.review(self.llm, spec, plan, built)
         yield GateResult("review", verdict.approved, "\n".join(verdict.issues))
 
     def _strong_tests(
-        self, spec: Spec, plan: Plan, built: Build, workspace: Path, report: RunReport
+        self, spec: Spec, plan: Plan, built: Build, tmp: Path, report: RunReport
     ) -> tuple[bool | None, str | None]:
         """Mutation-test the acceptance tests on a build that passed every gate.
 
@@ -202,7 +206,7 @@ class Factory:
             return True, None
         while True:
             self.emit("mutation: planting bugs to see if the acceptance tests notice")
-            gates.write(workspace, [*plan.tests, *built.files])  # the build has run: undo its edits
+            workspace = gates.new_workspace(tmp, [*plan.tests, *built.files])
             score = mutation.score(
                 workspace, plan.modules, self.runner, self.mutants, self.test_timeout
             )
@@ -228,8 +232,8 @@ class Factory:
             self.emit("planner: strengthening the acceptance tests")
             patch = stations.harden(self.llm, spec, plan, built, score.survivors)
             self._check_new_tests(patch.files, plan)
-            gates.write(workspace, patch.files)
             plan.tests.extend(patch.files)
+            workspace = gates.new_workspace(tmp, [*plan.tests, *built.files])
             rerun = gates.tests(workspace, self.test_timeout, self.runner, plan.modules)
             report.hardening.append({
                 "round": len(report.hardening) + 1,

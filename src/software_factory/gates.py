@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import ast
 import subprocess
+import tempfile
 import uuid
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -14,6 +15,7 @@ from .models import SourceFile
 from .sandbox import LocalRunner, Runner
 
 LOCAL = LocalRunner()
+TestName = tuple[str, str]  # (dotted module or class, function)
 
 
 @dataclass(frozen=True)
@@ -84,10 +86,13 @@ def tests(
     workspace: Path, timeout: float = 60, runner: Runner = LOCAL, modules: Sequence[str] = ()
 ) -> GateResult:
     """Run the acceptance tests under coverage, so the coverage gate can read the data."""
+    return run_pytest("tests", workspace, timeout, runner, under_coverage(modules))
+
+
+def under_coverage(modules: Sequence[str]) -> list[str]:
     # Without --source, a module the tests never import is missing from the coverage report.
     source = ",".join(sorted({str(PurePosixPath(m).parent) for m in modules})) or "."
-    launcher = ["coverage", "run", "--data-file=.coverage", f"--source={source}", "-m"]
-    return run_pytest("tests", workspace, timeout, runner, launcher)
+    return ["coverage", "run", "--data-file=.coverage", f"--source={source}", "-m"]
 
 
 def run_pytest(
@@ -96,19 +101,26 @@ def run_pytest(
     """Run `tests/`. Exit code 0 is not enough to pass, because the code under test can cause it
     (`os._exit(0)`, a skip): the report must also show every test function passing."""
     expected = _test_functions(workspace)
-    report = workspace / f".factory-{uuid.uuid4().hex}.xml"
-    args = [*launcher, "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report.name}",
-            "tests"]
-    result = run_tool(gate, args, workspace, timeout, runner)
+    report = new_report(workspace)
+    result = run_tool(gate, pytest_args(report, launcher), workspace, timeout, runner)
     if not result.passed:
         return result
-    problem = _unproven(report, expected)
+    problem = _unproven(read_report(report), expected)
     return GateResult(gate, not problem, f"{problem}\n{result.details}" if problem else
                       result.details)
 
 
-def _test_functions(workspace: Path) -> set[tuple[str, str]]:
-    """(dotted module or class, function) for each test, read from the source, not from pytest."""
+def new_report(workspace: Path) -> Path:
+    return workspace / f".factory-{uuid.uuid4().hex}.xml"
+
+
+def pytest_args(report: Path, launcher: Sequence[str] = ()) -> list[str]:
+    return [*launcher, "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report.name}",
+            "tests"]
+
+
+def _test_functions(workspace: Path) -> set[TestName]:
+    """Every test function, read from the source, not from pytest."""
     found = set()
     paths = {p for glob in ("test_*.py", "*_test.py") for p in (workspace / "tests").rglob(glob)}
     for path in paths:
@@ -125,27 +137,38 @@ def _test_functions(workspace: Path) -> set[tuple[str, str]]:
     return found
 
 
-def _unproven(report: Path, expected: set[tuple[str, str]]) -> str:
-    """Why pytest's own report does not show that the tests passed, or "" if it does."""
+def read_report(report: Path) -> dict[TestName, set[str]] | None:
+    """The outcomes (passed, failed, skipped) of each test function's cases, from pytest's report.
+    None if there is no complete report."""
     try:
         cases = list(ET.parse(report).iter("testcase"))
     except (OSError, ET.ParseError):
+        return None
+    results: dict[TestName, set[str]] = {}
+    for case in cases:
+        tags = {child.tag for child in case}
+        outcome = "failed" if tags & {"failure", "error"} else "skipped" if "skipped" in tags else (
+            "passed")
+        test = case.get("classname", ""), case.get("name", "?").split("[")[0]
+        results.setdefault(test, set()).add(outcome)
+    return results
+
+
+def _unproven(results: dict[TestName, set[str]] | None, expected: set[TestName]) -> str:
+    """Why pytest's own report does not show that the tests passed, or "" if it does."""
+    if results is None:
         return "The test run exited with code 0 without finishing: something ended it early."
-    skipped = sorted({c.get("name", "?") for c in cases if c.find("skipped") is not None})
-    if skipped:
-        return f"Skipped tests prove nothing, and every test must run: {', '.join(skipped)}"
-    failed = sorted({c.get("name", "?") for c in cases if _failed(c)})
-    if failed:
-        return f"The exit code was 0, but the report lists failures: {', '.join(failed)}"
-    finished = {(c.get("classname", ""), c.get("name", "").split("[")[0]) for c in cases}
-    missing = sorted(name for _, name in expected - finished)
-    if missing:
-        return f"These tests never finished: {', '.join(missing)}"
-    return "" if cases else "No test ran."
 
+    def names(tests: Iterable[TestName]) -> str:
+        return ", ".join(sorted(name for _, name in tests))
 
-def _failed(case: ET.Element) -> bool:
-    return case.find("failure") is not None or case.find("error") is not None
+    if failed := [t for t, outcomes in results.items() if "failed" in outcomes]:
+        return f"The exit code was 0, but the report lists failures: {names(failed)}"
+    if skipped := [t for t, outcomes in results.items() if "skipped" in outcomes]:
+        return f"Skipped tests prove nothing, and every test must run: {names(skipped)}"
+    if missing := expected - results.keys():
+        return f"These tests never finished: {names(missing)}"
+    return "" if results else "No test ran."
 
 
 def coverage(
@@ -155,6 +178,14 @@ def coverage(
     args = ["coverage", "report", "--data-file=.coverage", f"--include={','.join(modules)}",
             f"--fail-under={minimum}", "--show-missing"]
     return run_tool("coverage", args, workspace, 60, runner)
+
+
+def new_workspace(parent: Path, files: list[SourceFile]) -> Path:
+    """A directory holding only `files`. Code that has run may have left notes for its next run in
+    the old one, and the random name says nothing about what the new one is for."""
+    workspace = Path(tempfile.mkdtemp(dir=parent))
+    write(workspace, files)
+    return workspace
 
 
 def write(workspace: Path, files: list[SourceFile]) -> None:
