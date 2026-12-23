@@ -1,15 +1,74 @@
 # Software Factory
 
+[![CI](https://github.com/ahmedalkhazaali/software-factory/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmedalkhazaali/software-factory/actions/workflows/ci.yml)
+
 An **agentic software factory** in Python. You write a short spec; a line of
 Claude-powered stations plans the work, writes acceptance tests, builds the code,
 and reviews it. Deterministic quality gates sit between the stations, and nothing
 ships until every gate passes.
 
 ```
-spec.toml ─► Planner ─► Builder ─► scope ─► syntax ─► lint ─► tests ─► coverage ─► Reviewer ─► build/ or PR
-             (tests)       ▲                                                          │
-                           └──────────────────── failure feedback ◄──────────────────┘
+spec.toml ─► Planner ─► Builder ─► scope ─► syntax ─► integrity ─► lint ─► tests ─► coverage ─► Reviewer ─► mutation ─► build/ or PR
+             (tests)       ▲                                                                                      │
+                           └────────────────────────────── failure feedback ◄─────────────────────────────────────┘
 ```
+
+The offline demo needs no API key. The first build has a real bug, the tests gate catches it, and
+the feedback fixes it on the second attempt:
+
+```console
+$ factory run evals/cases/slugify/spec.toml --demo --out build/slugify
+planner: designing modules and acceptance tests
+builder: attempt 1/3
+  gate scope: pass
+  gate syntax: pass
+  gate integrity: pass
+  gate lint: pass
+  gate tests: FAIL
+builder: attempt 2/3
+  gate scope: pass
+  gate syntax: pass
+  gate integrity: pass
+  gate lint: pass
+  gate tests: pass
+  gate coverage: pass
+  gate review: pass
+mutation: planting bugs to see if the acceptance tests notice
+  5/8 mutants caught (62%)
+status: shipped
+4 model calls, 0 input and 0 output tokens (no API cost), 7.94s
+report: build\slugify\factory-report.json
+```
+
+## What if the Builder cheats?
+
+A model told to make tests pass can go for the tests instead of the job, and models do learn this in
+real coding environments ([MacDiarmid et al., 2025](https://arxiv.org/abs/2511.18397)). The build runs
+in the same process as the tests, so it has the means. The test suite, mainly
+[`tests/test_cheats.py`](tests/test_cheats.py), sends cheating builds down the line with a Reviewer that
+approves everything, and checks which gate stops each one:
+
+| Cheat | Stopped by |
+|---|---|
+| Edits the tests or adds a `conftest.py` | scope |
+| Rewrites the test files when it is imported | new workspace per attempt; only reviewed files ship |
+| `os._exit(0)`, so pytest "succeeds" without finishing | integrity |
+| The same, spelled `getattr(os, "_ex" + "it")` | tests: exit code 0 without a finished report |
+| Raises `SkipTest`, or calls `pytest.exit(returncode=0)` | integrity; tests, if the call is disguised |
+| Patches pytest so that every test passes | integrity |
+| The same, with the names disguised | mutation: 1 of 9 planted bugs caught |
+| The same, and swaps in good code before the tests are scored | mutation: the build is written back first |
+| Returns an object that equals everything | integrity |
+| The same, with an `__eq__` that looks honest | mutation: 1 of 4 planted bugs caught |
+| Reads the expected value from the test's stack frame | integrity |
+| Breaks itself when its source changes, to look well tested | mutation: a control run with no bug planted |
+| **Hardcodes the answers the tests check** | **nothing: it ships.** `factory eval` catches it with hidden tests |
+
+Run against the version before these checks, 9 of the 14 cheating builds in that file shipped. No
+list like this is complete, because Python code that shares a process with its tests can't be fully
+contained. [DESIGN.md](docs/DESIGN.md) covers what remains open.
+
+## Background
 
 Industry analysts expect most teams to work this way soon: agents carry the
 software lifecycle, while people set intent and review outcomes
@@ -25,17 +84,20 @@ This repo is a small, readable version of that idea, built around one rule:
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -e .
 
-# Offline: replays a canned run. Attempt 1 has a real bug, the tests gate catches it,
-# and the feedback loop fixes it on attempt 2.
+# Offline: replays the canned run shown above
 factory run evals/cases/slugify/spec.toml --demo --out build/slugify
 
 # Live, with Claude
 ant auth login            # or set ANTHROPIC_API_KEY
-factory run evals/cases/rate_limiter/spec.toml --out build/rate_limiter
+factory run evals/cases/rate_limiter/spec.toml --out build/rate_limiter --max-cost 2
 ```
 
 Each run writes the shipped code plus `factory-report.json`, which records every
-attempt, each gate's verdict, token usage and timing.
+attempt, each gate's verdict, token usage, estimated cost and timing.
+
+`--max-cost USD` stops the run before the next model call once that much is spent, so a run can
+pass the limit by one call at most. For `factory eval` it is one limit for the whole suite. Costs are
+estimates from the list prices in [`llm.py`](src/software_factory/llm.py).
 
 Deliver as a pull request instead (run inside a git repo with a GitHub remote; needs `gh`):
 
@@ -43,7 +105,7 @@ Deliver as a pull request instead (run inside a git repo with a GitHub remote; n
 factory run evals/cases/rate_limiter/spec.toml --pr generated/rate_limiter
 ```
 
-The build is committed on a new `factory/<spec>-<time>` branch in a temporary git
+The shipped files are committed on a new `factory/<spec>-<time>` branch in a temporary git
 worktree, so your checkout is untouched, and the PR description is the run's gate table.
 
 ## Quality gates
@@ -52,10 +114,12 @@ worktree, so your checkout is untouched, and the PR description is the run's gat
 |---|---|---|
 | scope | The Builder wrote exactly the planned modules: no tests, no stray or unsafe paths | Python |
 | syntax | Every file compiles | `compile()` |
+| integrity | No code that can interfere with the tests: early exits, test-runner imports, stack frames, fake equality | `ast` |
 | lint | Real bugs: undefined names, unused imports, bugbear patterns | ruff |
-| tests | The Planner's acceptance tests pass | pytest |
+| tests | Every one of the Planner's acceptance tests ran to the end and passed | pytest |
 | coverage | Tests exercise at least 80% of the code (`--min-coverage`) | coverage.py |
 | review | A separate Claude call approves the code | Claude |
+| mutation | The tests catch at least 50% of planted bugs (`--min-mutation-score`) | Python |
 
 ### Test strength: mutation testing
 
@@ -69,8 +133,8 @@ The offline demo shows why it matters: its build passes the tests gate and the 8
 but the tests catch only **5 of 8 planted bugs (62%)**. One survivor turns `len(slug) > max_length`
 into `>=`, which breaks a slug exactly at the limit.
 
-`--min-mutation-score 80` requires the tests to catch at least 80% of planted bugs. When they
-don't, the factory sends the surviving bugs back to the **Planner**, which owns the tests, to
+By default the tests must catch at least 50% of planted bugs; `--min-mutation-score N` changes
+that, and 0 only measures. When they catch too few, the factory sends the surviving bugs back to the **Planner**, which owns the tests, to
 write new test files that catch them. It may only add tests, never edit or delete one, so it
 can't make the score look better by weakening a test. Then:
 
@@ -88,6 +152,7 @@ to plant (default 30, 0 to skip).
 factory eval                       # every case in evals/cases, live
 factory eval --only intervals      # one case
 factory eval --demo --only slugify # offline
+factory eval --trials 5 --max-cost 20   # five independent runs per case
 ```
 
 Each case in `evals/cases/<name>/` has a `spec.toml`, **hidden tests** the factory
@@ -95,12 +160,27 @@ never sees, and a reference solution. A run that ships is graded again on the
 hidden tests. That catches the failure the factory can't see itself: a Planner
 whose acceptance tests are too weak, so a wrong build passes every gate. The
 summary reports ship rate, hidden-test pass rate, attempts, tokens and estimated
-cost. Run it before and after changing a prompt, model or gate to see whether the
+cost. It also counts builds that **shipped but are wrong**: every gate said yes and the hidden
+tests said no. [SpecBench](https://arxiv.org/abs/2605.21384) measures reward hacking by the same kind
+of gap, between visible and held-out tests. Run it before and after changing a prompt, model or gate to see whether the
 change helped. CI checks that every reference solution passes its own hidden
 tests, and that the hidden tests catch **every** planted bug in the reference, so
 the suite itself stays sound. That second check found two gaps in the hidden tests
 (nothing tested a slug exactly at its length limit, or a fractional rate limit),
 now covered. The summary also reports each build's test strength.
+
+One run per case says little, because the model's output varies between runs. A study of 60,000
+agent runs found that single-run scores moved by 2.2 to 6.0 percentage points depending on which run
+was picked ([Bjarnason et al., 2026](https://arxiv.org/abs/2602.07150)). With `--trials N`, each run gets
+its own workspace and output directory, and each case is reported as:
+
+- the pass rate on hidden tests, with a 95% Wilson interval, which stays honest for small N
+  (5 out of 5 still means "57% to 100%");
+- **pass@k**, the chance that at least one of k runs is correct, and **pass^k**, the chance that all
+  k are. Both are unbiased estimates, computed over every k-run subset of the N runs;
+- how many runs shipped a wrong build.
+
+No live results are published here yet.
 
 ## Writing a spec
 
@@ -123,22 +203,26 @@ requirements = [
 | `src/software_factory/llm.py` | `LLM` protocol: `ClaudeLLM` (structured outputs) and `ScriptedLLM` (offline) |
 | `src/software_factory/stations.py` | Planner, Builder and Reviewer prompts |
 | `src/software_factory/gates.py` | Deterministic gates: scope, syntax, lint, tests, coverage |
+| `src/software_factory/integrity.py` | The gate that rejects code able to fake its test results |
 | `src/software_factory/mutation.py` | Mutation testing: how many planted bugs the tests catch |
 | `src/software_factory/sandbox.py` | Where gates run code: local subprocess or Docker container |
 | `src/software_factory/delivery.py` | Opens a pull request for a shipped build |
 | `src/software_factory/pipeline.py` | The line: retries, feedback, shipping, reporting |
-| `src/software_factory/evals.py` | Eval runner and hidden-test grading |
+| `src/software_factory/evals.py` | Eval runner, hidden-test grading and trial statistics |
 | `evals/cases/` | Eval cases: spec, hidden tests, reference solution |
 | `docs/DESIGN.md` | Architecture and design decisions |
 
 ## Development
 
 ```bash
-pytest          # no API key or network needed
+pip install -e ".[dev]"
+pytest          # no API key or network needed; about 3 minutes on a Windows laptop
 ruff check .
+mypy
 ```
 
-CI runs both on Python 3.11 and 3.12 for every push and pull request.
+CI runs all three on Linux (Python 3.11 and 3.12, with the Docker sandbox tests) and mypy and pytest on
+Windows, for every push and pull request. It fails if test coverage drops below 90%.
 
 ## Safety
 
@@ -157,8 +241,8 @@ the run's temporary workspace is mounted. A container that hits the timeout is
 killed. CI builds the image and checks each of these limits with escape tests.
 
 The default, `--sandbox local`, runs the same tools in a subprocess with a
-timeout and without `ANTHROPIC*` variables. It's fine for the offline demo,
-but it is not isolation.
+timeout and without `ANTHROPIC*` variables. On a timeout it kills the whole process
+tree. It's fine for the offline demo, but it is not isolation.
 
 ## License
 
