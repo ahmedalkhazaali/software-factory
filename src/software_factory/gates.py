@@ -94,7 +94,7 @@ def run_pytest(
     gate: str, workspace: Path, timeout: float, runner: Runner = LOCAL, launcher: Sequence[str] = ()
 ) -> GateResult:
     """Run `tests/`. Exit code 0 is not enough to pass, because the code under test can cause it
-    (`os._exit(0)`, a skip): the report must also show every test function finishing."""
+    (`os._exit(0)`, a skip): the report must also show every test function passing."""
     expected = _test_functions(workspace)
     report = workspace / f".factory-{uuid.uuid4().hex}.xml"
     args = [*launcher, "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report.name}",
@@ -134,11 +134,18 @@ def _unproven(report: Path, expected: set[tuple[str, str]]) -> str:
     skipped = sorted({c.get("name", "?") for c in cases if c.find("skipped") is not None})
     if skipped:
         return f"Skipped tests prove nothing, and every test must run: {', '.join(skipped)}"
+    failed = sorted({c.get("name", "?") for c in cases if _failed(c)})
+    if failed:
+        return f"The exit code was 0, but the report lists failures: {', '.join(failed)}"
     finished = {(c.get("classname", ""), c.get("name", "").split("[")[0]) for c in cases}
     missing = sorted(name for _, name in expected - finished)
     if missing:
         return f"These tests never finished: {', '.join(missing)}"
     return "" if cases else "No test ran."
+
+
+def _failed(case: ET.Element) -> bool:
+    return case.find("failure") is not None or case.find("error") is not None
 
 
 def coverage(
