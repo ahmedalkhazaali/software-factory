@@ -16,12 +16,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e .
+      - run: pip install -e ".[dev]"
       - run: ruff check .
+      - run: mypy
       - run: docker build -f sandbox.Dockerfile -t software-factory-sandbox .
-      - run: pytest -q -rs
+      - run: coverage run -m pytest -q -rs
         env:
           REQUIRE_SANDBOX: "1"
+      - run: coverage report
       - run: factory run evals/cases/slugify/spec.toml --demo --out build/slugify
-      - run: factory eval --demo --only slugify
+      - run: factory eval --demo --only slugify --trials 3
       - run: factory eval --demo --only slugify --sandbox docker
+
+  windows:  # no Linux containers on this runner, so the Docker tests are skipped
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: mypy
+      - run: pytest -q -rs
+      - run: factory run evals/cases/slugify/spec.toml --demo --out build/slugify
