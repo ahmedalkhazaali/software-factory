@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from .errors import InfrastructureError
+
 SANDBOX_IMAGE = "software-factory-sandbox"
 
 
@@ -94,7 +96,7 @@ class DockerRunner:
             subprocess.run(["docker", "kill", name], capture_output=True)
             raise
         if proc.returncode == 125:  # Docker's own failure, not a verdict on the code
-            raise RuntimeError(f"docker could not run the sandbox: {proc.stderr.strip()}")
+            raise InfrastructureError(f"docker could not run the sandbox: {proc.stderr.strip()}")
         return proc.returncode, proc.stdout + proc.stderr
 
     def check(self) -> None:

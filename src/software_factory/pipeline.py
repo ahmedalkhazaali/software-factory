@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import gates, mutation, stations
 from .canary import canary
+from .errors import InfrastructureError
 from .gates import GateResult
 from .integrity import integrity
 from .llm import LLM, BudgetExceeded
@@ -38,7 +39,8 @@ class Attempt:
 @dataclass
 class RunReport:
     spec: str
-    status: str = "running"  # shipped | rejected | over budget | error
+    # shipped | rejected | over budget | infrastructure error | error
+    status: str = "running"
     plan: str = ""
     attempts: list[Attempt] = field(default_factory=list)
     llm_calls: int = 0
@@ -127,6 +129,8 @@ class Factory:
                 report.files = sorted({str(gates.safe_path(f.path)) for f in shipped})
         except BudgetExceeded as e:
             report.status, report.error = "over budget", str(e)
+        except InfrastructureError as e:
+            report.status, report.error = "infrastructure error", str(e)
         except Exception as e:  # report every failure instead of losing the run
             report.status, report.error = "error", f"{type(e).__name__}: {e}"
         report.seconds = round(time.monotonic() - start, 2)

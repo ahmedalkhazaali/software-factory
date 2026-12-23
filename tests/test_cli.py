@@ -1,9 +1,12 @@
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from software_factory.cli import main
+from software_factory.errors import InfrastructureError
+from software_factory.llm import check_credentials
 from software_factory.spec import Spec
 
 SLUGIFY = str(Path(__file__).parents[1] / "evals/cases/slugify/spec.toml")
@@ -48,6 +51,40 @@ def test_pr_needs_the_gh_cli(tmp_path, monkeypatch, capsys):
     assert main(["run", SLUGIFY, "--demo", "--out", str(out), "--pr", "generated"]) == 2
     assert "gh" in capsys.readouterr().err
     assert not out.exists()
+
+
+@pytest.fixture
+def no_credentials(tmp_path, monkeypatch):
+    for name in list(os.environ):
+        if name.startswith("ANTHROPIC_"):
+            monkeypatch.delenv(name)
+    for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(name, str(tmp_path / "home"))  # where `ant auth login` keeps a sign-in
+
+
+@pytest.mark.parametrize("command", [["run", SLUGIFY], ["eval", "--trials", "3"]])
+def test_missing_credentials_stop_the_command_before_the_first_run(
+    tmp_path, no_credentials, capsys, command
+):
+    out = tmp_path / "out"
+    assert main([*command, "--out", str(out)]) == 2
+    printed = capsys.readouterr()
+    assert "ant auth login" in printed.err and "ANTHROPIC_API_KEY" in printed.err
+    assert len(printed.err.splitlines()) == 1 and "==" not in printed.out
+    assert not out.exists()
+
+
+def test_a_broken_sign_in_is_explained_too(no_credentials, monkeypatch, tmp_path):
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(tmp_path / "missing"))
+    with pytest.raises(InfrastructureError, match="can't load.*ant auth login"):
+        check_credentials()
+
+
+def test_any_credential_source_the_sdk_accepts_is_enough(no_credentials, monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        with monkeypatch.context() as m:
+            m.setenv(name, "x")
+            check_credentials()
 
 
 @pytest.mark.parametrize("options", [

@@ -16,6 +16,7 @@ from math import comb, sqrt
 from pathlib import Path
 
 from . import gates
+from .errors import InfrastructureError
 from .gates import GateResult
 from .pipeline import Factory
 from .sandbox import Runner
@@ -76,7 +77,8 @@ def run_suite(
 ) -> list[CaseResult]:
     """Run every case `trials` times. Each run gets a new factory, workspace and output directory.
 
-    Trials are the outer loop, so if the budget runs out every case has had about as many.
+    Trials are the outer loop, so if the budget runs out every case has had about as many. Two
+    infrastructure errors in a row also stop the suite, since the next run would hit the same wall.
     """
     results: list[CaseResult] = []
     schedule = [(trial, case) for trial in range(1, trials + 1) for case in cases(suite, only)]
@@ -87,11 +89,16 @@ def run_suite(
         if report.status == "over budget":  # not a verdict on the factory, so not a result
             on_event(f"   stopped: {report.error}; {len(results)} of {len(schedule)} runs finished")
             break
-        hidden = (
-            hidden_check(build_dir, report.files, case, runner=runner)
-            if report.status == "shipped" else GateResult("hidden", False, "not shipped")
-        )
-        on_event(f"   {report.status}, hidden tests {'pass' if hidden.passed else 'FAIL'}")
+        hidden = GateResult("hidden", False, "not shipped")
+        if report.status == "shipped":
+            try:
+                hidden = hidden_check(build_dir, report.files, case, runner=runner)
+            except InfrastructureError as e:
+                report.status, report.error = "infrastructure error", str(e)
+        if report.error:
+            on_event(f"   {report.status}: {report.error.splitlines()[0]}")
+        else:
+            on_event(f"   {report.status}, hidden tests {'pass' if hidden.passed else 'FAIL'}")
         results.append(CaseResult(
             case.name, report.status, hidden.passed, len(report.attempts), report.llm_calls,
             report.input_tokens, report.output_tokens, report.seconds,
@@ -104,6 +111,10 @@ def run_suite(
         (out / "eval-report.json").write_text(
             json.dumps([asdict(r) for r in results], indent=2), encoding="utf-8"
         )
+        if [r.status for r in results[-2:]] == ["infrastructure error"] * 2:
+            on_event(f"   stopped after two infrastructure errors in a row; "
+                     f"{len(results)} of {len(schedule)} runs tried")
+            break
     return results
 
 
@@ -137,9 +148,14 @@ def plan_k(trials: int, k: int | None) -> int:
 
 
 def summarize(results: list[CaseResult], k: int = 1) -> str:
-    n = len(results)
+    """Rates cover the runs that say something about the factory. An API or Docker failure doesn't:
+    counting it as a wrong build would make an outage look like a worse model."""
+    everything, results = results, [r for r in results if r.status != "infrastructure error"]
+    n, lost = len(results), len(everything) - len(results)
+    note = (f"{lost} run{'s' * (lost > 1)} hit an infrastructure error and "
+            f"{'are' if lost > 1 else 'is'} not counted.")
     if not n:
-        return "No runs finished."
+        return f"No runs finished. {note}" if lost else "No runs finished."
     shipped = sum(r.status == "shipped" for r in results)
     correct = sum(r.hidden_passed for r in results)
     wrong = sum(r.shipped_wrong for r in results)
@@ -153,8 +169,10 @@ def summarize(results: list[CaseResult], k: int = 1) -> str:
     ]
     if errors:
         lines.append(f"{errors} of the runs ended in an error; they count as failures above.")
-    costs = [r.cost_usd for r in results if r.cost_usd is not None]
-    if len(costs) < n:
+    if lost:
+        lines.append(note)
+    costs = [r.cost_usd for r in everything if r.cost_usd is not None]
+    if len(costs) < len(everything):
         lines.append("Estimated cost: unknown (a model without a listed price answered).")
     elif sum(costs):
         lines.append(f"Estimated cost: ${sum(costs):.2f}.")

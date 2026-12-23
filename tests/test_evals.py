@@ -7,6 +7,7 @@ import pytest
 
 from software_factory import Factory, gates
 from software_factory.demo import BUGGY, demo_llm
+from software_factory.errors import InfrastructureError
 from software_factory.evals import (
     CaseResult,
     cases,
@@ -145,3 +146,36 @@ def test_an_exhausted_budget_ends_the_suite_without_counting_the_cut_off_run(tmp
                         on_event=events.append)
     assert [r.status for r in results] == ["shipped"]
     assert "1 of 5 runs finished" in events[-1]
+
+
+class Offline(ScriptedLLM):
+    def generate(self, **_kwargs):
+        raise InfrastructureError("APIConnectionError: no route to host")
+
+
+def test_infrastructure_errors_are_explained_and_kept_out_of_the_rates(tmp_path):
+    llms = iter([demo_llm(), Offline(), demo_llm()])
+    events = []
+    results = run_suite(lambda: Factory(next(llms), mutants=0), SUITE, tmp_path,
+                        only=["slugify"], trials=3, on_event=events.append)
+
+    assert [r.status for r in results] == ["shipped", "infrastructure error", "shipped"]
+    assert any("no route to host" in e for e in events)
+    text = summarize(results, k=2)
+    assert "| slugify | 2/2 | 2/2 |" in text
+    assert "1 run hit an infrastructure error and is not counted" in text
+
+
+def test_the_suite_stops_when_the_infrastructure_stays_down(tmp_path):
+    events = []
+    results = run_suite(lambda: Factory(Offline()), SUITE, tmp_path, trials=5,
+                        on_event=events.append)
+    assert len(results) == 2 and "stopped" in events[-1]
+    assert "0%" not in summarize(results) and "No runs finished" in summarize(results)
+
+
+def test_the_reason_for_an_errored_run_is_printed(tmp_path):
+    events = []
+    run_suite(lambda: Factory(ScriptedLLM()), SUITE, tmp_path, only=["slugify"],
+              on_event=events.append)
+    assert any("no more Plan responses" in e for e in events)
