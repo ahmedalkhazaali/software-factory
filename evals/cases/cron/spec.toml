@@ -1,0 +1,13 @@
+name = "cron"
+goal = """
+Work out when a cron job will run next.
+"""
+requirements = [
+    "Module cron.py defines next_run(expression, after) -> datetime. `after` is a naive datetime, and the result is the first matching minute strictly later than it, with seconds and microseconds set to 0",
+    "An expression has five fields separated by whitespace: minute (0-59), hour (0-23), day of month (1-31), month (1-12), day of week (0-7, where both 0 and 7 are Sunday)",
+    "A field is a comma-separated list of items. An item is `*`, a number, a range `a-b` that includes both ends, or `*` or a range followed by a step `/n`, which takes every n-th value counting from the first one",
+    "Day of month and day of week interact: if neither field starts with `*`, a day matches when either field matches. Otherwise a day must match both",
+    "Raise ValueError for a malformed expression: not exactly five fields, an empty item, anything but the digits 0-9 where a number belongs, a number outside its field's limits, a range that runs backwards, a step of 0, or a step after a single number",
+    "Raise ValueError if no date ever matches, such as 30 February",
+    "The wait can be long. After 29 February 2096 the next one is in 2104, and `0 0 29 2 */7`, a 29 February that is a Sunday, can be decades away",
+]

@@ -1,0 +1,16 @@
+name = "build_order"
+goal = """
+Read a manifest of packages and their dependencies, and work out the order to build them in.
+"""
+requirements = [
+    "Module manifest.py defines parse(text) -> dict[str, list[str]], from each declared package to its dependencies, and ManifestError, a ValueError with an integer attribute `line` that counts from 1",
+    "A manifest line is `name: dep dep ...`, with any whitespace around names and possibly no dependencies. A `#` starts a comment that runs to the end of the line, and lines with nothing else are skipped",
+    "A package declared on several lines has the dependencies of all of them, in the order first seen and without repeats",
+    "parse raises ManifestError for a line with no colon or more than one, and for a package name that is empty or contains whitespace",
+    "Module resolver.py defines build_order(packages, targets=None) -> list[str], where `packages` is a dict as returned by parse, and CycleError, a ValueError with an attribute `cycle`. It does not change `packages`",
+    "Every package comes after all its dependencies. Wherever several packages could come next, the alphabetically first one does",
+    "A dependency that is not declared itself is a package with no dependencies, and is part of the order",
+    "With `targets`, a list of names, the order holds only those packages and everything they need, directly or not. A target that is neither declared nor a dependency of a declared package raises ValueError",
+    "If the packages to build include a cycle, raise CycleError. Its `cycle` is a list of names in which each depends on the next, starting and ending with the cycle's alphabetically first name, such as ['a', 'c', 'b', 'a'], or ['a', 'a'] for a package that depends on itself",
+    "If there are several cycles, report the shortest, and of equally short ones the list that sorts first. A cycle that the targets do not need is not an error",
+]
