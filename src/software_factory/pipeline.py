@@ -12,12 +12,13 @@ from pathlib import Path
 
 from . import gates, mutation, stations
 from .gates import GateResult
+from .integrity import integrity
 from .llm import LLM, BudgetExceeded
 from .models import Build, Plan, SourceFile
 from .sandbox import Runner
 from .spec import Spec
 
-GATES = ("scope", "syntax", "lint", "tests", "coverage", "review")
+GATES = ("scope", "syntax", "integrity", "lint", "tests", "coverage", "review", "mutation")
 GATE_TOOLS = {"coverage", "pytest", "ruff"}  # run with `python -m`, which prefers a local module
 
 
@@ -176,6 +177,7 @@ class Factory:
         """Cheapest gates first; the caller stops at the first failure, so later ones never run."""
         yield gates.scope(built.files, plan.modules)
         yield gates.syntax(built.files)
+        yield integrity(built.files)
         gates.write(workspace, [*plan.tests, *built.files])
         yield gates.lint(workspace, plan.modules, runner=self.runner)
         yield gates.tests(workspace, self.test_timeout, self.runner, plan.modules)
@@ -192,19 +194,35 @@ class Factory:
         `harden_rounds` times. Returns (True, None) to ship, (False, None) to reject, or
         (None, feedback) when the Builder has something to fix.
         """
+
+        def record(passed: bool, details: str) -> None:
+            report.attempts[-1].gates.append(GateResult("mutation", passed, details))
+
         if self.mutants <= 0:
             return True, None
         while True:
             self.emit("mutation: planting bugs to see if the acceptance tests notice")
+            gates.write(workspace, [*plan.tests, *built.files])  # the build has run: undo its edits
             score = mutation.score(
                 workspace, plan.modules, self.runner, self.mutants, self.test_timeout
             )
             report.mutation = {"killed": score.killed, "total": score.total,
                                "survivors": score.survivors}
+            if score.control_failure:
+                self.emit("  gate mutation: FAIL")
+                feedback = (
+                    "Your code passed the tests, but failed them once its comments and formatting "
+                    "were stripped. Behavior must not depend on the source text, and must be the "
+                    f"same on every run:\n{score.control_failure}"
+                )
+                record(False, feedback)
+                return None, feedback
             self.emit(f"  {score}")
             if self.min_mutation is None or score.percent >= self.min_mutation:
+                record(True, str(score))
                 return True, None
             if len(report.hardening) >= self.harden_rounds:
+                record(False, f"the tests are too weak: {score}")
                 return False, None
 
             self.emit("planner: strengthening the acceptance tests")
@@ -226,6 +244,7 @@ class Factory:
                     "The Planner added tests to catch bugs the original tests missed, "
                     f"and your build fails them:\n{rerun.details}"
                 )
+                record(False, feedback)
                 return None, feedback
 
     @staticmethod

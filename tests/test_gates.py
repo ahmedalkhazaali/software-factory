@@ -80,6 +80,20 @@ def test_tests_gate_runs_pytest_without_api_credentials(tmp_path, monkeypatch):
     assert not gates.tests(tmp_path).passed
 
 
+def test_every_way_of_writing_a_test_is_expected_to_finish(tmp_path):
+    """The names read from the source must match the ones pytest reports."""
+    gates.write(tmp_path, [
+        SourceFile(path="tests/unit/test_forms.py", content=(
+            "import pytest\n\n\n@pytest.fixture\ndef test_data():\n    return 1\n\n\n"
+            "@pytest.mark.parametrize('x', ['a[0]', 'b'])\ndef test_param(x):\n    assert x\n\n\n"
+            "class TestGroup:\n    def test_method(self, test_data):\n        assert test_data\n"
+        )),
+        SourceFile(path="tests/helpers.py", content="def test_not_collected():\n    assert 0\n"),
+    ])
+    result = gates.tests(tmp_path)
+    assert result.passed, result.details
+
+
 @pytest.mark.parametrize("path", ["pkg/x.py:hidden", "tests./x.py", "tests /x.py"])
 def test_safe_path_rejects_names_windows_would_rewrite(path):
     """NTFS reads `a:b` as a hidden stream, and drops trailing dots and spaces."""

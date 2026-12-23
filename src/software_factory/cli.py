@@ -11,6 +11,9 @@ from .pipeline import Factory
 from .sandbox import Runner, make_runner
 from .spec import Spec
 
+# Below this the tests barely constrain the code, or the build has found a way to switch them off.
+MIN_MUTATION_SCORE = 50
+
 
 def _line_options(p: argparse.ArgumentParser, out: str) -> None:
     p.add_argument("--out", type=Path, default=Path(out), help="output directory")
@@ -21,7 +24,8 @@ def _line_options(p: argparse.ArgumentParser, out: str) -> None:
     p.add_argument("--mutants", type=int, default=30,
                    help="bugs to plant to measure the acceptance tests (0: skip)")
     p.add_argument("--min-mutation-score", type=int, default=None,
-                   help="require the tests to catch this %% of planted bugs")
+                   help="require the tests to catch this %% of planted bugs "
+                        f"(default: {MIN_MUTATION_SCORE}; 0: only measure)")
     p.add_argument("--harden-rounds", type=int, default=2,
                    help="times the Planner may strengthen weak tests before a rejection")
     p.add_argument("--sandbox", choices=["local", "docker"], default="local",
@@ -39,6 +43,8 @@ def _factory(args: argparse.Namespace, runner: Runner, on_event=print) -> Factor
         from .llm import ClaudeLLM
 
         llm = ClaudeLLM(model=args.model, effort=args.effort)
+    if args.min_mutation_score is None and args.mutants > 0:
+        args.min_mutation_score = MIN_MUTATION_SCORE
     return Factory(llm, max_attempts=args.max_attempts, min_coverage=args.min_coverage,
                    mutants=args.mutants, min_mutation=args.min_mutation_score,
                    harden_rounds=args.harden_rounds,

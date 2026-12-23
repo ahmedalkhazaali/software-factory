@@ -35,3 +35,12 @@ def test_mutants_are_sampled_evenly_up_to_the_limit(tmp_path):
 
 def test_augmented_assignment_is_mutated():
     assert "+ -> -" in [m.change for m in mutants("def f(x):\n    x += 1\n    return x\n")]
+
+
+def test_no_score_when_the_tests_fail_before_any_bug_is_planted(tmp_path):
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    (tmp_path / "tests").mkdir()
+    test = "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+    (tmp_path / "tests" / "test_calc.py").write_text(test)
+    result = score(tmp_path, ["calc.py"], LOCAL)
+    assert result.control_failure and result.percent == 0
