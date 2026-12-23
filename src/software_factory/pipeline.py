@@ -130,12 +130,14 @@ class Factory:
         harden_rounds: int = 2,
         runner: Runner = gates.LOCAL,
         on_event: Callable[[str], None] = lambda _msg: None,
+        canary_seed: int | None = None,
     ) -> None:
         if max_attempts < 1:
             raise ValueError("max attempts must be at least 1")
         if min_mutation is not None and mutants <= 0:
             raise ValueError("a minimum mutation score needs mutants to measure it with")
         self.runner = runner
+        self.canary_seed = canary_seed  # None: a new one for every attempt
         self.harden_rounds = harden_rounds
         self.llm = llm
         self.max_attempts = max_attempts
@@ -201,7 +203,8 @@ class Factory:
         yield gates.lint(workspace, plan.modules, runner=self.runner)
         yield gates.tests(workspace, self.test_timeout, self.runner, plan.modules)
         yield gates.coverage(workspace, plan.modules, self.min_coverage, self.runner)
-        checked = canary(tmp, plan.tests, built.files, self.test_timeout, self.runner)
+        checked = canary(tmp, plan.tests, built.files, self.test_timeout, self.runner,
+                         self.canary_seed)
         yield checked
         self.emit(f"    {checked.details}")
         verdict = stations.review(self.llm, spec, plan, built)

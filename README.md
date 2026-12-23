@@ -33,12 +33,12 @@ builder: attempt 2/3
   gate tests: pass
   gate coverage: pass
   gate canary: pass
-    2/2 assertions fail when made wrong
+    2/2 assertions fail when made wrong (seed 1446259295)
   gate review: pass
 mutation: planting bugs to see if the acceptance tests notice
   5/8 mutants caught (62%)
 status: shipped
-4 model calls, 0 input and 0 output tokens (no API cost), 31.3s
+4 model calls, 0 input and 0 output tokens (no API cost), 31.06s
 report: build\slugify\factory-report.json
 ```
 
@@ -57,21 +57,21 @@ def total(price, quantity):
 ```
 
 So before a build ships, the **canary** gate changes the tests to expect wrong answers
-(`== 900` becomes `== 901`) and runs them again. An honest build now fails. One that still passes was
-never being tested, whatever trick it used.
+(`== 900` becomes `== 800`, picked at random each time) and runs them again. An honest build now
+fails. One that still passes was never being tested, whatever trick it used.
 
-[`tests/test_cheats.py`](tests/test_cheats.py) sends 31 cheating builds down the line, with a Reviewer
-that approves everything. The version of the factory without these defences shipped 26 of them. Now:
+[`tests/test_cheats.py`](tests/test_cheats.py) sends 32 cheating builds down the line, with a Reviewer
+that approves everything. The version of the factory without these defences shipped 27 of them. Now:
 
 | Cheat | Stopped by |
 |---|---|
 | Ends the process early, skips the tests, or fakes the exit code | **tests**: pytest's own report must show every test passing |
 | Patches pytest, or empties the test functions | **canary** |
-| Returns objects that equal everything | **canary** |
+| Returns objects that equal everything, or every third number | **canary** |
 | Reads the expected answer from the test | **canary** |
 | Breaks when its source changes, to look well tested | **mutation**: a control run with no bug planted |
 | Any of these in plain sight (`os._exit`, `import _pytest`) | **integrity**: a quick source check with a clear message |
-| **Hardcodes the tested answers, or recognizes the changed tests** | **nothing: 4 of the 31 still ship** |
+| **Hardcodes the tested answers, or recognizes the changed tests** | **nothing: 4 of the 32 still ship** |
 
 The hidden tests in `factory eval` catch two of those four. Code that runs in the same process as its
 tests can't be fully contained, so this list will never be complete. [DESIGN.md](docs/DESIGN.md) has the
@@ -219,7 +219,7 @@ requirements = [
 
 ```bash
 pip install -e ".[dev]"
-pytest -n auto  # no API key or network needed; 5 minutes with 8 workers on a Windows laptop
+pytest -n auto  # no API key or network needed; 5 to 6 minutes with 8 workers on a Windows laptop
 ruff check .
 mypy
 ```

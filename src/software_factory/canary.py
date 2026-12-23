@@ -1,7 +1,7 @@
 """The canary: break the acceptance tests on purpose and check that the build now fails them.
 
 A test that passes proves something only if it could have failed. So each assertion is changed to
-expect a wrong answer (`== 3` becomes `== 4`), and a build that still passes was never being
+expect a wrong answer (`== 3` becomes `== 5`), and a build that still passes was never being
 tested, however it managed that: an object equal to everything, a patched pytest, an expected value
 read from the test's own source. No list of forbidden names is needed.
 
@@ -13,9 +13,13 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import secrets
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from random import Random
+from string import ascii_lowercase
 from typing import Any
 
 from .gates import (
@@ -48,19 +52,27 @@ class Edit:
     text: str
 
 
+_RARE = ("StopAsyncIteration", "BufferError", "ReferenceError")  # not raised by accident
 _Sites = dict[TestName, tuple[list[list[Edit]], int]]
 
 
 def canary(
     tmp: Path, tests: list[SourceFile], build: list[SourceFile], timeout: float = 60,
-    runner: Runner = LOCAL,
+    runner: Runner = LOCAL, seed: int | None = None,
 ) -> GateResult:
-    """Every changed assertion must make its test fail. Runs in new workspaces under `tmp`."""
-    near = {t.path: _sites(t, []) for t in tests}
+    """Every changed assertion must make its test fail. Runs in new workspaces under `tmp`.
+
+    The changes are chosen by `seed`, new each time unless given. It is reported but never written
+    where the build could read it: the same seed, tests and code repeat a verdict."""
+    if seed is None:
+        seed = secrets.randbits(32)
+    random = Random(seed)
+    wrong = _Wrong(random)
+    near = {t.path: _sites(t, wrong) for t in tests}
     # Then again with the tests' own answers swapped around. A wrong answer from elsewhere in the
     # file looks right, so code that reads the tests, or an object that equals only the tested
-    # answers, is fooled by it. The near miss fools code that accepts anything close to a guess.
-    swapped = {t.path: _sites(t, _answers(near[t.path])) for t in tests}
+    # answers, is fooled by it.
+    swapped = {t.path: _sites(t, _Wrong(random, _answers(near[t.path]))) for t in tests}
     total = sum(count for file in near.values() for _, count in file.values())
     confirmed = 0
     for n in range(MAX_ROUNDS):
@@ -81,7 +93,7 @@ def canary(
             workspace = new_workspace(tmp, [*changed, *build])
             results = _run(workspace, [f.path for f in build], timeout, runner)
             if isinstance(results, str):
-                return GateResult("canary", False, results)
+                return GateResult("canary", False, f"{results} (seed {seed})")
             if results is None:  # hung on a changed test, as an honest build may: no verdict
                 continue
             fooled = sorted(
@@ -91,11 +103,12 @@ def canary(
             if fooled:
                 return GateResult("canary", False, (
                     "These tests were changed to expect wrong answers, and the build did not fail "
-                    f"them, so passing them proves nothing:\n{chr(10).join(fooled)}"
+                    f"them, so passing them proves nothing (seed {seed}):\n{chr(10).join(fooled)}"
                 ))
             if sites is near:
                 confirmed += len(expected)
-    return GateResult("canary", True, f"{confirmed}/{total} assertions fail when made wrong")
+    return GateResult(
+        "canary", True, f"{confirmed}/{total} assertions fail when made wrong (seed {seed})")
 
 
 def _same(a: list[Edit], b: list[Edit]) -> bool:
@@ -131,9 +144,9 @@ def _answers(sites: _Sites) -> list[Any]:
     return found
 
 
-def _sites(test: SourceFile, pool: list[Any]) -> _Sites:
+def _sites(test: SourceFile, wrong: _Wrong) -> _Sites:
     """For each test function: the edits that each make it wrong, and its number of assertions.
-    Wrong answers come from `pool` if it has one of the right type."""
+    `wrong` chooses the wrong answers."""
     tree, module = ast.parse(test.content), test.path.removesuffix(".py").replace("/", ".")
     found = {}
     for node in tree.body:
@@ -143,7 +156,7 @@ def _sites(test: SourceFile, pool: list[Any]) -> _Sites:
         for f in functions:
             if isinstance(f, ast.FunctionDef) and f.name.startswith("test"):
                 # A redefinition replaces the earlier function, here as in Python.
-                found[owner, f.name] = _changes(f, pool), sum(map(_checks, ast.walk(f)))
+                found[owner, f.name] = _changes(f, wrong), sum(map(_checks, ast.walk(f)))
     return found
 
 
@@ -160,7 +173,7 @@ def _operands(test: ast.expr) -> list[ast.expr]:
     return [test]
 
 
-def _changes(f: ast.FunctionDef, pool: list[Any]) -> list[list[Edit]]:
+def _changes(f: ast.FunctionDef, wrong: _Wrong) -> list[list[Edit]]:
     # An early return could skip any assertion, and an unknown decorator could do anything.
     if any(isinstance(n, ast.Return) for n in ast.walk(f)):
         return []
@@ -169,14 +182,13 @@ def _changes(f: ast.FunctionDef, pool: list[Any]) -> list[list[Edit]]:
     changes = []
     for statement in _certain(f.body):
         if isinstance(statement, ast.Assert):
-            changes += [_make_wrong(test, f, pool) for test in _operands(statement.test)]
+            changes += [_make_wrong(test, f, wrong) for test in _operands(statement.test)]
         elif isinstance(statement, ast.With) and _raises(statement.items[0]):
             call = statement.items[0].context_expr
             assert isinstance(call, ast.Call)
-            other = "StopAsyncIteration"  # not one that code raises by accident
-            if other in ast.unparse(call.args[0]):
-                other = "ZeroDivisionError"
-            changes.append([Edit(call.args[0], other)])
+            source = ast.unparse(f)
+            rare = [e for e in _RARE if e not in source] or ["ZeroDivisionError"]
+            changes.append([Edit(call.args[0], wrong.random.choice(rare))])
     return changes
 
 
@@ -205,17 +217,19 @@ def _raises(item: ast.withitem) -> bool:
             and ast.unparse(call.func) in ("pytest.raises", "raises"))
 
 
-def _make_wrong(test: ast.expr, f: ast.FunctionDef, pool: list[Any]) -> list[Edit]:
+def _make_wrong(test: ast.expr, f: ast.FunctionDef, wrong: _Wrong) -> list[Edit]:
     """Edits that turn a true `test` into a false one. For `==`, by changing the expected value and
     keeping the comparison, because that is what an object equal to everything would fake."""
     match test:
         case ast.Compare(ops=[ast.Eq()], left=left, comparators=[right]):
             sides = [right, left]
-            for side in sides:
-                if (text := _other_literal(side, pool)) is not None:
+            # Within a tolerance, a changed value could still be right.
+            exact = "approx" not in ast.unparse(f)
+            for side in sides if exact else []:
+                if (text := wrong.literal(side)) is not None:
                     return [Edit(side, text)]
-            for side in sides:
-                if isinstance(side, ast.Name) and (edits := _change_source_of(side.id, f, pool)):
+            for side in sides if exact else []:
+                if isinstance(side, ast.Name) and (edits := _change_source_of(side.id, f, wrong)):
                     return edits
             # Nothing equals a list that contains it. Wrap the side that looks like the expectation.
             plain = [s for s in sides if not any(isinstance(n, ast.Call) for n in ast.walk(s))]
@@ -225,7 +239,8 @@ def _make_wrong(test: ast.expr, f: ast.FunctionDef, pool: list[Any]) -> list[Edi
             # Not a flip for text: an object that contains everything would fail the flip as well.
             if isinstance(op, ast.In) and isinstance(left, ast.Constant) and isinstance(
                     left.value, str):
-                return [Edit(left, repr(left.value + "\N{SNOWMAN}"))]
+                private_use = chr(wrong.random.randint(0xE000, 0xF8FF))
+                return [Edit(left, repr(left.value + private_use))]
             flipped = ast.Compare(left, [_OPPOSITE[type(op)]()], [right])
             return [Edit(test, ast.unparse(flipped))]
         case ast.UnaryOp(op=ast.Not(), operand=operand):
@@ -233,22 +248,22 @@ def _make_wrong(test: ast.expr, f: ast.FunctionDef, pool: list[Any]) -> list[Edi
     return [Edit(test, f"(not ({ast.unparse(test)}))")]
 
 
-def _change_source_of(name: str, f: ast.FunctionDef, pool: list[Any]) -> list[Edit]:
+def _change_source_of(name: str, f: ast.FunctionDef, wrong: _Wrong) -> list[Edit]:
     """Edits to the literals behind `name`, if they are used for nothing but this comparison."""
     uses = [n for n in ast.walk(f) if isinstance(n, ast.Name) and n.id == name]
     loads = [n for n in uses if isinstance(n.ctx, ast.Load)]
     if len(loads) != 1:
         return []
     if len(uses) == 1:
-        return _change_column(name, f, pool)
+        return _change_column(name, f, wrong)
     values = [s.value for s in f.body
               if isinstance(s, ast.Assign) and [ast.unparse(t) for t in s.targets] == [name]]
-    if len(uses) == 2 and values and (text := _other_literal(values[0], pool)) is not None:
+    if len(uses) == 2 and values and (text := wrong.literal(values[0])) is not None:
         return [Edit(values[0], text)]
     return []
 
 
-def _change_column(name: str, f: ast.FunctionDef, pool: list[Any]) -> list[Edit]:
+def _change_column(name: str, f: ast.FunctionDef, wrong: _Wrong) -> list[Edit]:
     """Edits to every value `@pytest.mark.parametrize` gives the argument `name`."""
     for d in f.decorator_list:
         match d:
@@ -270,7 +285,7 @@ def _change_column(name: str, f: ast.FunctionDef, pool: list[Any]) -> list[Edit]
                     elif len(split) > 1:
                         cells = row.elts if isinstance(row, ast.Tuple | ast.List) else []
                         value = _item(cells, split.index(name))
-                    if value is None or (text := _other_literal(value, pool)) is None:
+                    if value is None or (text := wrong.literal(value)) is None:
                         return []
                     edits.append(Edit(value, text))
                 return edits
@@ -281,41 +296,89 @@ def _item(values: list[ast.expr], index: int) -> ast.expr | None:
     return values[index] if index < len(values) else None
 
 
-def _other_literal(node: ast.expr, pool: list[Any]) -> str | None:
-    """Source for a different value of the same type, or None if `node` is not a literal."""
-    try:
-        value = ast.literal_eval(node)
-    except (ValueError, TypeError, SyntaxError):
-        return None
-    others = (v for v in pool if type(v) is type(value) and v != value)
-    other = next(others, None) if value is not None else None
-    if other is None:
-        other = _different(value)
-    return repr(other) if other != value and value == value else None
+class _Wrong:
+    """Chooses wrong values. The seed decides which, so a build can't be written to expect them.
 
+    Kinds of change take turns, so even a few assertions meet several of them: an object that is
+    equal to anything close, to anything of the same parity, or to any text of the same length,
+    fits one kind and is given away by another.
+    """
 
-def _different(value: Any) -> Any:
-    match value:
-        case bool():
-            return not value
-        case int() | complex():
-            return value + 1
-        case float():
-            return value + abs(value) / 1000 + 0.001
-        case str():
-            return value + "x"
-        case bytes():
-            return value + b"x"
-        case list():
-            return [_different(value[0]), *value[1:]] if value else [0]
-        case tuple():
-            return (_different(value[0]), *value[1:]) if value else (0,)
-        case set():
-            return value | {"x"}
-        case dict():
-            first = next(iter(value), None)
-            return {**value, first: _different(value[first])} if value else {0: 0}
-    return 0  # None or ...
+    def __init__(self, random: Random, pool: Sequence[Any] = ()) -> None:
+        self.random, self.pool = random, pool
+        self.turn = random.randrange(3)
+
+    def literal(self, node: ast.expr) -> str | None:
+        """Source for a different value of the same type, or None if `node` is not a literal.
+
+        An honest result equals the old value, and the new one doesn't, so the assertion fails."""
+        try:
+            value = ast.literal_eval(node)
+        except (ValueError, TypeError, SyntaxError):
+            return None
+        others = [v for v in self.pool if type(v) is type(value) and v != value]
+        other = self.random.choice(others) if others and value is not None else (
+            self.different(value))
+        return repr(other) if other != value and value == value else None
+
+    def different(self, value: Any) -> Any:
+        self.turn += 1
+        kind, random = self.turn % 3, self.random
+        match value:
+            case bool():
+                return not value
+            case int():
+                return value + random.choice((-1, 1)) * self._step(value, kind)
+            case float():
+                digits = max(1, len(repr(value).partition(".")[2]) if "e" not in repr(value) else 9)
+                changed = round(value + random.choice((-1, 1)) * (
+                    10**-digits * random.randint(1, 9), random.uniform(0.01, 0.1) * abs(value) + 1,
+                    2520.0 * random.randint(1, 9))[kind], digits)
+                return changed if changed != value else value * 2
+            case complex():
+                return value + random.randint(1, 9)
+            case str():
+                return self._text(value, kind)
+            case bytes():
+                return value + random.choice(ascii_lowercase).encode()
+            case list() | tuple():
+                return type(value)(self._items(list(value), kind))
+            case set():
+                return value | {random.choice(ascii_lowercase) * 9}
+            case dict():
+                if not value:
+                    return {0: 0}
+                key = random.choice(list(value))
+                return {**value, key: self.different(value[key])}
+        return random.choice((0, "", False))  # None or ...
+
+    def _step(self, value: int, kind: int) -> int:
+        if kind == 0:  # close
+            return self.random.randint(1, 9)
+        if kind == 1:  # as round as the old value, so it looks like a real answer: 900 -> 800
+            zeros = len(str(value)) - len(str(value).rstrip("0")) if value else 1
+            return 10**zeros * self.random.randint(1, 3)
+        return 2520 * self.random.randint(1, 9)  # the same remainder for every divisor up to 10
+
+    def _text(self, value: str, kind: int) -> str:
+        unused = [c for c in ascii_lowercase if c not in value] or ["\N{SNOWMAN}"]
+        letter = self.random.choice(unused)
+        if kind == 0 or not value:
+            return value + letter
+        if kind == 1:  # the same length
+            i = self.random.randrange(len(value))
+            return value[:i] + letter + value[i + 1:]
+        return value.swapcase() if value.swapcase() != value else value[:-1]
+
+    def _items(self, items: list[Any], kind: int) -> list[Any]:
+        if not items:
+            return [0]
+        if kind == 1 and items[::-1] != items:  # the same items in another order
+            return items[::-1]
+        if kind == 2:
+            return [*items, items[-1]]
+        i = self.random.randrange(len(items))
+        return [*items[:i], self.different(items[i]), *items[i + 1:]]
 
 
 def _apply(source: str, edits: list[Edit]) -> str:

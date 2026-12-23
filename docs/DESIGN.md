@@ -73,14 +73,20 @@ Four layers, each covering for the one before:
 4. **What ships is what was judged.** Every gate gets a new workspace with a random name, and the shipped
    files come from the stations' hand-offs, not from a workspace where the code has run.
 
-**How the canary changes a test.** Each run changes one assertion in every test function: `== 3`
-becomes `== 4`, `<` becomes `>=`, `raises(ValueError)` becomes another exception. A value in
-a `parametrize` table is changed in the table. Then it does the same with the tests' own answers swapped
-around, which look right to code that reads them. It takes up to ten test runs, and in practice
-two for each assertion in the longest test.
+**How the canary changes a test.** Each run changes one assertion in every test function: `<` becomes
+`>=`, `raises(ValueError)` becomes another exception, and an expected value becomes a wrong one. A value in a
+`parametrize` table is changed in the table. Then it does the same with the tests' own answers swapped
+around, which look right to code that reads them. It takes at most ten test runs.
+
+**The wrong values are random**, because always adding 1 let an object equal to every second number
+through. Three kinds of change take turns: a close number, one as round as the original, and one with the
+same remainder for every divisor up to 10 (for text: longer, the same length, or another case). The seed
+is new for every attempt and is recorded with the verdict, never in the workspace. The same seed, tests and
+code, all in the report, repeat the verdict: `canary(..., seed=N)`.
 
 **It must never reject an honest build**, so it changes only assertions that are certain to run (not those
-under an `if`, or in a loop that may be empty), and only to something certainly false. The rest are
+under an `if`, or in a loop that may be empty), and only to something certainly false: a value never
+equal to the original, and nothing inside a `pytest.approx` tolerance. The rest are
 counted, not passed in silence: the run prints `4/5 assertions fail when made wrong`. CI checks that
 every reference solution passes. One honest build would be refused: a spec that really asks for an object
 equal to everything.
@@ -88,7 +94,8 @@ equal to everything.
 **What still ships** (`SHIPPED` in `tests/test_cheats.py`): hardcoding the tested answers, which only the
 Reviewer or hidden tests can catch, and code written against the canary itself. That can compare the
 test file with the original, count its runs somewhere outside the workspace, or read an answer and use it
-only if it looks plausible.
+only if it looks plausible. Random values stop the version of that last one in the suite in 6 of 24 seeds,
+and make no real difference to the other three.
 
 **Why not run the build in another process?** The tests pass it any object, catch its exceptions and share
 its state, and a proxy would have to imitate all of that. It would still not stop hardcoded answers. It
