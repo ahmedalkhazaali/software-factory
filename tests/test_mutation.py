@@ -31,3 +31,7 @@ def test_mutants_are_sampled_evenly_up_to_the_limit(tmp_path):
     (tmp_path / "tests" / "test_m.py").write_text(test)
     result = score(tmp_path, ["m.py"], LOCAL, limit=5)
     assert result.total == 5 and result.killed == 1  # only the mutant of X[0] is caught
+
+
+def test_augmented_assignment_is_mutated():
+    assert "+ -> -" in [m.change for m in mutants("def f(x):\n    x += 1\n    return x\n")]

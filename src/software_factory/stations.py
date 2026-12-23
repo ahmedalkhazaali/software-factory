@@ -10,8 +10,9 @@ PLANNER_SYSTEM = """\
 You are the Planner station of a software factory. Turn the spec into the smallest
 module layout that meets it, and write pytest acceptance tests that pin down every
 requirement, including edge cases. Tests live under tests/ and import modules from
-the workspace root. Use only the Python standard library. You do not write the
-implementation; another station does, and it is not allowed to change your tests."""
+the workspace root. Use only the
+Python standard library. You do not write the implementation; another station does, and
+it is not allowed to change your tests."""
 
 BUILDER_SYSTEM = """\
 You are the Builder station of a software factory. Write the implementation files
@@ -25,8 +26,9 @@ tests. Mutation testing planted small bugs in the implementation, one at a time,
 your tests still passed for each bug listed. Write NEW test files under tests/ (never
 an existing file name) that would fail on each listed bug. Derive every expected value
 from the spec, not from what the current code returns: if the code is wrong, your new
-tests should fail on it. If a bug cannot change observable behavior (an equivalent
-mutant), skip it and say so in notes. Use only pytest and the standard library."""
+tests should fail on it. If a bug
+cannot change observable behavior (an equivalent mutant), leave it out and say so in
+notes. Use only pytest and the standard library."""
 
 REVIEWER_SYSTEM = """\
 You are the Reviewer station of a software factory. The code already passes its
@@ -43,14 +45,17 @@ def plan(llm: LLM, spec: Spec) -> Plan:
     return llm.generate(system=PLANNER_SYSTEM, prompt=spec.render(), schema=Plan)
 
 
-def build(llm: LLM, spec: Spec, plan: Plan, feedback: str | None) -> Build:
+def build(
+    llm: LLM, spec: Spec, plan: Plan, rejected: Build | None, feedback: str | None
+) -> Build:
     prompt = (
         f"{spec.render()}\n\nPlan:\n{plan.summary}\n"
         f"Modules to write: {', '.join(plan.modules)}\n\n"
         f"Acceptance tests:\n{_files(plan.tests)}"
     )
-    if feedback:
-        prompt += f"\n\nYour previous attempt was rejected:\n{feedback}"
+    if rejected:
+        prompt += (f"\n\nYour previous attempt:\n{_files(rejected.files)}"
+                   f"\n\nIt was rejected:\n{feedback}")
     return llm.generate(system=BUILDER_SYSTEM, prompt=prompt, schema=Build)
 
 
