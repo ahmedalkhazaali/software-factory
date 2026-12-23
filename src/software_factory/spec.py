@@ -16,6 +16,8 @@ class Spec:
     @classmethod
     def from_toml(cls, path: str | Path) -> Spec:
         data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(data.get("requirements", []), list):
+            raise ValueError(f"spec {path}: requirements must be a list of strings")
         try:
             return cls(
                 name=data["name"],
