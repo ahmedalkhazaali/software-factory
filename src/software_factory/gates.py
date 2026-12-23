@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -22,7 +23,10 @@ class GateResult:
 def safe_path(path: str) -> PurePosixPath | None:
     """Return the normalized path, or None if it could escape the workspace."""
     p = PurePosixPath(path.replace("\\", "/"))
-    if p.is_absolute() or ".." in p.parts or not p.parts or ":" in p.parts[0]:
+    if p.is_absolute() or ".." in p.parts or not p.parts:
+        return None
+    # Windows reads "a:b" as a drive or a hidden stream, and drops trailing dots and spaces.
+    if any(":" in part or part != part.rstrip(". ") for part in p.parts):
         return None
     return p
 
@@ -73,9 +77,13 @@ def lint(
     return run_tool("lint", args, workspace, timeout, runner)
 
 
-def tests(workspace: Path, timeout: float = 60, runner: Runner = LOCAL) -> GateResult:
+def tests(
+    workspace: Path, timeout: float = 60, runner: Runner = LOCAL, modules: Sequence[str] = ()
+) -> GateResult:
     """Run the acceptance tests under coverage, so the coverage gate can read the data."""
-    args = ["coverage", "run", "--data-file=.coverage", "-m",
+    # Without --source, a module the tests never import is missing from the coverage report.
+    source = ",".join(sorted({str(PurePosixPath(m).parent) for m in modules})) or "."
+    args = ["coverage", "run", "--data-file=.coverage", f"--source={source}", "-m",
             "pytest", "-q", "-p", "no:cacheprovider", "tests"]
     return run_tool("tests", args, workspace, timeout, runner)
 
@@ -96,4 +104,4 @@ def write(workspace: Path, files: list[SourceFile]) -> None:
             raise ValueError(f"refusing to write unsafe path {f.path!r}")
         target = workspace / p
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f.content, encoding="utf-8")
+        target.write_text(f.content, encoding="utf-8", newline="\n")

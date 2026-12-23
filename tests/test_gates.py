@@ -78,3 +78,37 @@ def test_tests_gate_runs_pytest_without_api_credentials(tmp_path, monkeypatch):
     failing = SourceFile(path="tests/test_env.py", content="def test_x(): assert 0\n")
     gates.write(tmp_path, [failing])
     assert not gates.tests(tmp_path).passed
+
+
+@pytest.mark.parametrize("path", ["pkg/x.py:hidden", "tests./x.py", "tests /x.py"])
+def test_safe_path_rejects_names_windows_would_rewrite(path):
+    """NTFS reads `a:b` as a hidden stream, and drops trailing dots and spaces."""
+    assert gates.safe_path(path) is None
+
+
+def test_coverage_counts_a_module_the_tests_never_import(tmp_path):
+    gates.write(tmp_path, [
+        SourceFile(path="used.py", content="def f():\n    return 1\n"),
+        SourceFile(path="pkg/unused.py", content="def g():\n    return 2\n"),
+        SourceFile(path="tests/test_used.py",
+                   content="from used import f\ndef test_f():\n    assert f() == 1\n"),
+    ])
+    modules = ["used.py", "pkg/unused.py"]
+    assert gates.tests(tmp_path, modules=modules).passed
+    result = gates.coverage(tmp_path, modules)
+    assert not result.passed and "unused.py" in result.details
+
+
+def test_gate_output_that_is_not_in_the_locale_encoding(tmp_path):
+    """Ruff prints UTF-8 and tests may print any bytes; neither may crash the gate."""
+    gates.write(tmp_path, [
+        SourceFile(path="x.py", content="a = b  # \u00cf \u201d\n"),
+        SourceFile(path="tests/test_x.py", content=(
+            "import sys\ndef test_x():\n    print('\u2192')\n"
+            "    sys.stdout.buffer.write(b'\\x81\\xff')\n    assert 0\n"
+        )),
+    ])
+    lint = gates.lint(tmp_path, ["x.py"])
+    assert not lint.passed and "\u00cf \u201d" in lint.details
+    result = gates.tests(tmp_path)
+    assert not result.passed and "\u2192" in result.details
