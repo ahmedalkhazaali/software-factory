@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from software_factory import Factory, Spec, gates
 from software_factory.demo import demo_llm
 from software_factory.models import SourceFile
-from software_factory.sandbox import SANDBOX_IMAGE, DockerRunner
+from software_factory.sandbox import SANDBOX_IMAGE, DockerRunner, LocalRunner
 
 
 def _image_available() -> bool:
@@ -79,3 +80,34 @@ def test_demo_ships_inside_the_sandbox(tmp_path):
     spec = Spec.from_toml(Path(__file__).parents[1] / "evals/cases/slugify/spec.toml")
     report = Factory(demo_llm(), runner=DockerRunner()).run(spec, tmp_path)
     assert report.status == "shipped", report.to_json()
+
+
+def test_a_docker_failure_is_an_error_not_a_verdict(tmp_path, monkeypatch):
+    """Exit 125 means the container never ran. Read as a test failure, it would send the
+    Builder after a bug that isn't there and count every mutant as caught."""
+    failed = subprocess.CompletedProcess([], 125, "", "Cannot connect to the Docker daemon")
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: failed)
+    with pytest.raises(RuntimeError, match="Cannot connect"):
+        gates.tests(tmp_path, runner=DockerRunner())
+
+
+CHILD = "import time; time.sleep(8); open('alive', 'w')"
+SPAWN = f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {CHILD!r}])\n"
+
+
+def test_timeout_kills_the_whole_process_tree(tmp_path):
+    (tmp_path / "spawn.py").write_text(SPAWN + "import time\ntime.sleep(30)\n")
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        LocalRunner().run(["spawn"], tmp_path, timeout=3)
+    assert time.monotonic() - start < 7  # it does not wait for the child to finish
+    time.sleep(max(0, 12 - (time.monotonic() - start)))
+    assert not (tmp_path / "alive").exists()
+
+
+def test_a_process_left_running_does_not_hold_up_the_result(tmp_path):
+    (tmp_path / "spawn.py").write_text(SPAWN + "print('done', flush=True)\n")
+    start = time.monotonic()
+    code, output = LocalRunner().run(["spawn"], tmp_path, timeout=20)
+    assert (code, output.strip()) == (0, "done")
+    assert time.monotonic() - start < 7

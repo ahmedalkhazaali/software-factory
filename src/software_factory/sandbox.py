@@ -7,9 +7,12 @@ and memory, CPU and process limits. Only the workspace is mounted, read-write.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
 import subprocess
 import sys
+import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,11 +34,31 @@ class LocalRunner:
         # .pyc validity is mtime (in whole seconds) plus size, so a same-size rewrite within
         # a second would run stale code. Never write bytecode; the sandbox image does the same.
         env["PYTHONDONTWRITEBYTECODE"] = "1"
-        proc = subprocess.run(
-            [sys.executable, "-m", *args],
-            cwd=workspace, env=env, capture_output=True, text=True, timeout=timeout,
-        )
-        return proc.returncode, proc.stdout + proc.stderr
+        env["PYTHONUTF8"] = "1"  # as in the sandbox image; Windows defaults to a legacy code page
+        # A file, not a pipe: a process the code leaves behind holds a pipe open, and reading it
+        # would block past the timeout.
+        with tempfile.TemporaryFile() as output:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", *args], cwd=workspace, env=env, stdin=subprocess.DEVNULL,
+                stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+            try:
+                code = proc.wait(timeout)
+            finally:
+                _kill_tree(proc)
+            output.seek(0)
+            return code, output.read().decode("utf-8", errors="replace")
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill `proc` and what it started. On Windows, children of a process that already exited
+    can't be found, so only a run that is still going (a timeout) is cleaned up fully."""
+    if sys.platform != "win32":
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    elif proc.poll() is None:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    proc.wait()
 
 
 @dataclass(frozen=True)
@@ -45,7 +68,9 @@ class DockerRunner:
     cpus: str = "1"
 
     def argv(self, args: list[str], workspace: Path, name: str) -> list[str]:
-        user = ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
+        user: list[str] = []
+        if sys.platform != "win32":
+            user = ["--user", f"{os.getuid()}:{os.getgid()}"]
         return [
             "docker", "run", "--rm", "--name", name,
             "--network", "none",
@@ -61,12 +86,15 @@ class DockerRunner:
         name = f"factory-{uuid.uuid4().hex[:12]}"
         try:
             proc = subprocess.run(
-                self.argv(args, workspace, name), capture_output=True, text=True, timeout=timeout
+                self.argv(args, workspace, name), capture_output=True, timeout=timeout,
+                encoding="utf-8", errors="replace",
             )
         except subprocess.TimeoutExpired:
             # Killing the docker client does not stop the container; stop it by name.
             subprocess.run(["docker", "kill", name], capture_output=True)
             raise
+        if proc.returncode == 125:  # Docker's own failure, not a verdict on the code
+            raise RuntimeError(f"docker could not run the sandbox: {proc.stderr.strip()}")
         return proc.returncode, proc.stdout + proc.stderr
 
     def check(self) -> None:
