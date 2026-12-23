@@ -43,12 +43,17 @@ class Score:
     killed: int = 0
     total: int = 0
     survivors: list[str] = field(default_factory=list)  # "path:line: change"
+    control_failure: str = ""  # the tests failed with no bug planted, so the score means nothing
 
     @property
     def percent(self) -> float:
+        if self.control_failure:
+            return 0.0
         return 100.0 * self.killed / self.total if self.total else 100.0
 
     def __str__(self) -> str:
+        if self.control_failure:
+            return "not measured: the tests fail with no bug planted"
         return f"{self.killed}/{self.total} mutants caught ({self.percent:.0f}%)"
 
 
@@ -103,6 +108,16 @@ def score(workspace: Path, modules: list[str], runner: Runner, limit: int = 30,
         return result
     originals = {m: (workspace / m).read_text("utf-8") for m in modules}
     try:
+        # The control: every mutant loses its comments and formatting, so first check that this
+        # alone fails nothing. It fails for code that detects edits to itself, and for flaky tests.
+        for m, text in originals.items():
+            (workspace / m).write_text(ast.unparse(ast.parse(text)), "utf-8")
+        try:
+            code, output = runner.run(_PYTEST, workspace, timeout)
+        except subprocess.TimeoutExpired:
+            code, output = 1, "timed out"
+        if code != 0:
+            return Score(control_failure=output.strip()[-3000:] or f"exit code {code}")
         for module, mutant in found:
             for m, text in originals.items():
                 (workspace / m).write_text(mutant.source if m == module else text, "utf-8")
