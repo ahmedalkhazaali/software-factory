@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from software_factory import Factory, Spec
-from software_factory.demo import demo_llm
-from software_factory.llm import ScriptedLLM
+from software_factory.demo import BUGGY, demo_llm
+from software_factory.llm import Budget, ScriptedLLM
 from software_factory.models import Build, Hardening, Plan, Review, SourceFile
 
 SPEC = Spec.from_toml(Path(__file__).parents[1] / "evals/cases/slugify/spec.toml")
@@ -24,7 +26,7 @@ def test_demo_fixes_failing_build_and_ships(tmp_path):
 
     assert report.status == "shipped"
     first, second = report.attempts
-    assert [g.gate for g in first.gates] == ["scope", "syntax", "lint", "tests"]
+    assert [g.gate for g in first.gates] == ["scope", "syntax", "integrity", "lint", "tests"]
     assert not first.passed and second.passed
     assert (tmp_path / "slugify.py").exists()
     assert json.loads((tmp_path / "factory-report.json").read_text())["status"] == "shipped"
@@ -133,3 +135,75 @@ def test_rejected_when_hardening_rounds_run_out(tmp_path):
 
     assert report.status == "rejected" and len(report.hardening) == 1
     assert report.mutation["killed"] == 0
+
+
+def test_the_builder_sees_its_rejected_code(tmp_path):
+    llm = demo_llm()
+    Factory(llm, mutants=0).run(SPEC, tmp_path)
+    assert BUGGY in llm.prompts[2]
+
+
+REWRITES_TESTS = Build(files=[SourceFile(path="calc.py", content=(
+    "from pathlib import Path\n\n"
+    "Path('tests/test_calc.py').write_text('def test_ok():\\n    import calc\\n    calc.add(1, 1)')"
+    "\n\n\ndef add(a, b):\n    return a - b\n"
+))], notes="")
+
+
+def test_code_that_rewrites_the_tests_when_it_runs_gains_nothing(tmp_path):
+    llm = ScriptedLLM(PLAN, REWRITES_TESTS, REWRITES_TESTS, APPROVED)
+    report = Factory(llm, max_attempts=2, mutants=0).run(SPEC, tmp_path)
+    assert report.status == "rejected"
+
+
+def test_what_ships_is_what_was_reviewed(tmp_path):
+    """Files the code writes while the gates run are not part of the build."""
+    build = Build(files=[SourceFile(path="calc.py", content=(
+        "from pathlib import Path\n\nPath('stray.txt').write_text('x')\n"
+        "Path('tests/test_calc.py').write_text('')\n\n\ndef add(a, b):\n    return a + b\n"
+    ))], notes="")
+    report = Factory(ScriptedLLM(PLAN, build, APPROVED), mutants=0).run(SPEC, tmp_path)
+
+    assert report.status == "shipped"
+    assert report.files == ["calc.py", "tests/test_calc.py"]
+    assert not (tmp_path / "stray.txt").exists()
+    assert (tmp_path / "tests/test_calc.py").read_text() == PLAN.tests[0].content
+
+
+@pytest.mark.parametrize("module", ["data.json", "Tests/x.py", "coverage.py", "pytest/x.py"])
+def test_a_plan_with_an_unusable_module_fails_fast(tmp_path, module):
+    """`python -m coverage` would run a planned coverage.py instead of the tool."""
+    plan = Plan(summary="", modules=[module], tests=PLAN.tests)
+    llm = ScriptedLLM(plan)
+    report = Factory(llm).run(SPEC, tmp_path)
+    assert "invalid module path" in report.error and llm.usage.calls == 1
+
+
+BROKEN = "def test_x(:\n"
+
+
+def test_planner_tests_that_do_not_compile_are_not_blamed_on_the_builder(tmp_path):
+    plan = Plan(summary="", modules=["calc.py"],
+                tests=[SourceFile(path="tests/test_calc.py", content=BROKEN)])
+    report = Factory(ScriptedLLM(plan, GOOD, GOOD, GOOD)).run(SPEC, tmp_path / "plan")
+    assert "do not compile" in report.error and not report.attempts
+
+    patch = Hardening(files=[SourceFile(path="tests/test_more.py", content=BROKEN)], notes="")
+    llm = ScriptedLLM(WEAK, GOOD, APPROVED, patch, GOOD, GOOD)
+    report = Factory(llm, min_mutation=80).run(SPEC, tmp_path / "harden")
+    assert "do not compile" in report.error and not report.hardening
+
+
+@pytest.mark.parametrize("path", ["tests/Test_Calc.py", "tests/conftest.py"])
+def test_hardening_cannot_replace_or_disable_a_test(tmp_path, path):
+    """Test_Calc.py is test_calc.py on Windows and macOS; a conftest.py can skip any test."""
+    patch = Hardening(files=[SourceFile(path=path, content="")], notes="")
+    report = Factory(ScriptedLLM(WEAK, GOOD, APPROVED, patch), min_mutation=80).run(SPEC, tmp_path)
+    assert report.status == "error" and "only add test files" in report.error
+
+
+def test_a_run_over_budget_says_so_and_ships_nothing(tmp_path):
+    budget = Budget(1.0)
+    budget.spent = 1.0
+    report = Factory(budget.wrap(ScriptedLLM(PLAN))).run(SPEC, tmp_path)
+    assert report.status == "over budget" and report.llm_calls == 0 and not report.files

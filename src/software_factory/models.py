@@ -10,13 +10,17 @@ class SourceFile(BaseModel):
 
 class Plan(BaseModel):
     summary: str = Field(description="One paragraph: the approach and module layout.")
-    modules: list[str] = Field(description="Implementation file paths the Builder must create.")
+    modules: list[str] = Field(description="Implementation .py paths the Builder must create.")
     tests: list[SourceFile] = Field(description="pytest acceptance tests under tests/.")
 
 
 class Build(BaseModel):
     files: list[SourceFile]
     notes: str = Field(description="What changed since the last attempt and why.")
+
+
+class Answer(BaseModel):
+    files: list[SourceFile] = Field(description="Every module the spec names, in full.")
 
 
 class Hardening(BaseModel):
