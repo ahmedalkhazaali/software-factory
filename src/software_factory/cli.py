@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import io
 import sys
 from pathlib import Path
 
-from .llm import DEFAULT_MODEL, LLM, PRICES, Budget
+from .llm import DEFAULT_MODEL, LLM, PRICES, Budget, check_credentials
 from .pipeline import Factory
 from .sandbox import Runner, make_runner
 from .spec import Spec
@@ -66,6 +67,8 @@ def _run(args: argparse.Namespace) -> int:
 
         delivery.check(Path.cwd())
     spec = Spec.from_toml(args.spec)
+    if not args.demo:
+        check_credentials()
     report = _factory(args, make_runner(args.sandbox), _budget(args)).run(spec, args.out)
     print(report.usage())
     print(f"report: {args.out / 'factory-report.json'}")
@@ -85,6 +88,8 @@ def _eval(args: argparse.Namespace) -> int:
     if args.demo and args.only != ["slugify"]:
         sys.exit("--demo has a canned run for slugify only: add --only slugify")
     k = plan_k(args.trials, args.k)
+    if not args.demo:
+        check_credentials()
     sandbox, budget = make_runner(args.sandbox), _budget(args)
     results = run_suite(lambda: _factory(args, sandbox, budget, on_event=lambda _m: None),
                         args.suite, args.out, args.only, on_event=print, runner=sandbox,
@@ -116,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
     _line_options(ev, "eval-runs")
 
     args = parser.parse_args(argv)
+    if isinstance(sys.stdout, io.TextIOWrapper):  # an error message may not fit a legacy code page
+        sys.stdout.reconfigure(errors="backslashreplace")
     try:
         return _run(args) if args.command == "run" else _eval(args)
     except (RuntimeError, ValueError, OSError) as e:  # a bad spec or option, Docker missing...

@@ -14,6 +14,8 @@ import anthropic
 from anthropic import transform_schema
 from pydantic import BaseModel, ValidationError
 
+from .errors import InfrastructureError
+
 T = TypeVar("T", bound=BaseModel)
 
 # USD per million (input, output) tokens: list prices, for cost estimates. The older models are
@@ -57,6 +59,20 @@ class Usage:
         self.cost_usd += (input_tokens * price_in + output_tokens * price_out) / 1e6
 
 
+def check_credentials() -> None:
+    """Fail with the fix if the SDK has no credentials to send. Makes no request, so it can't tell
+    whether they still work."""
+    fix = "run `ant auth login` or set ANTHROPIC_API_KEY, or use --demo, which needs neither"
+    try:
+        client = anthropic.Anthropic()
+    except anthropic.AnthropicError as e:
+        raise InfrastructureError(f"can't load Anthropic credentials ({e}): {fix}") from e
+    headers = {name.lower() for name in client.default_headers}  # ANTHROPIC_CUSTOM_HEADERS
+    if not (client.api_key or client.auth_token or client.credentials
+            or headers & {"authorization", "x-api-key"}):
+        raise InfrastructureError(f"no Anthropic credentials: {fix}")
+
+
 class LLM(Protocol):
     usage: Usage
 
@@ -78,20 +94,23 @@ class ClaudeLLM:
         self.usage = Usage()
 
     def generate(self, *, system: str, prompt: str, schema: type[T]) -> T:
-        # Not `parse`: on a cut-off reply it raises before the tokens can be counted.
-        response = self.client.beta.messages.create(
-            model=self.model,
-            max_tokens=16000,
-            system=system,
-            messages=[{"role": "user", "content": prompt}],
-            output_config={
-                "effort": self.effort,
-                "format": {"type": "json_schema", "schema": transform_schema(schema)},
-            },
-            # If a policy classifier declines, the API retries on a default fallback model.
-            betas=[FALLBACK_BETA],
-            fallbacks="default",
-        )
+        try:
+            # Not `parse`: on a cut-off reply it raises before the tokens can be counted.
+            response = self.client.beta.messages.create(
+                model=self.model,
+                max_tokens=16000,
+                system=system,
+                messages=[{"role": "user", "content": prompt}],
+                output_config={
+                    "effort": self.effort,
+                    "format": {"type": "json_schema", "schema": transform_schema(schema)},
+                },
+                # If a policy classifier declines, the API retries on a default fallback model.
+                betas=[FALLBACK_BETA],
+                fallbacks="default",
+            )
+        except anthropic.AnthropicError as e:  # after the SDK's own retries
+            raise InfrastructureError(f"{type(e).__name__}: {e}") from e
         self.usage.calls += 1
         # Top-level usage covers only the attempt that answered; `iterations` also has the
         # attempt that was declined before a fallback.

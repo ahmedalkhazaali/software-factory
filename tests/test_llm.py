@@ -4,6 +4,7 @@ import anthropic
 import httpx2
 import pytest
 
+from software_factory.errors import InfrastructureError
 from software_factory.llm import LLM, Budget, BudgetExceeded, ClaudeLLM, LLMError, Usage
 from software_factory.models import Review
 
@@ -82,3 +83,12 @@ def test_budget_stops_when_the_price_is_unknown():
     review(budgeted)
     with pytest.raises(BudgetExceeded):
         review(budgeted)
+
+
+def test_an_api_failure_is_an_infrastructure_error():
+    transport = httpx2.MockTransport(lambda _request: httpx2.Response(401, json={
+        "type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"},
+    }))
+    client = anthropic.Anthropic(api_key="bad", http_client=httpx2.Client(transport=transport))
+    with pytest.raises(InfrastructureError, match="AuthenticationError.*invalid x-api-key"):
+        review(ClaudeLLM(client=client))
