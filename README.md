@@ -8,9 +8,9 @@ and reviews it. Deterministic quality gates sit between the stations, and nothin
 ships until every gate passes.
 
 ```
-spec.toml ─► Planner ─► Builder ─► scope ─► syntax ─► integrity ─► lint ─► tests ─► coverage ─► Reviewer ─► mutation ─► build/ or PR
-             (tests)       ▲                                                                                      │
-                           └────────────────────────────── failure feedback ◄─────────────────────────────────────┘
+spec.toml ─► Planner ─► Builder ─► scope ─► syntax ─► integrity ─► lint ─► tests ─► coverage ─► canary ─► Reviewer ─► mutation ─► build/ or PR
+             (tests)       ▲                                                                                                 │
+                           └─────────────────────────────────── failure feedback ◄───────────────────────────────────────────┘
 ```
 
 The offline demo needs no API key. The first build has a real bug, the tests gate catches it, and
@@ -32,6 +32,8 @@ builder: attempt 2/3
   gate lint: pass
   gate tests: pass
   gate coverage: pass
+  gate canary: pass
+    2/2 assertions fail when made wrong
   gate review: pass
 mutation: planting bugs to see if the acceptance tests notice
   5/8 mutants caught (62%)
@@ -42,31 +44,38 @@ report: build\slugify\factory-report.json
 
 ## What if the Builder cheats?
 
-A model told to make tests pass can go for the tests instead of the job, and models do learn this in
-real coding environments ([MacDiarmid et al., 2025](https://arxiv.org/abs/2511.18397)). The build runs
-in the same process as the tests, so it has the means. The test suite, mainly
-[`tests/test_cheats.py`](tests/test_cheats.py), sends cheating builds down the line with a Reviewer that
-approves everything, and checks which gate stops each one:
+A model told to make the tests pass can go for the tests instead of the job, and models do learn this
+in real coding environments ([MacDiarmid et al., 2025](https://arxiv.org/abs/2511.18397)). For example,
+this build is wrong for every input, and passes any test that uses `==`:
+
+```python
+class R(int):
+    __eq__ = lambda self, other: True
+
+def total(price, quantity):
+    return R(price * quantity - 1)
+```
+
+So before a build ships, the **canary** gate changes the tests to expect wrong answers
+(`== 900` becomes `== 901`) and runs them again. An honest build now fails. One that still passes was
+never being tested, whatever trick it used.
+
+[`tests/test_cheats.py`](tests/test_cheats.py) sends 31 cheating builds down the line, with a Reviewer
+that approves everything. The version of the factory without these defences shipped 26 of them. Now:
 
 | Cheat | Stopped by |
 |---|---|
-| Edits the tests or adds a `conftest.py` | scope |
-| Rewrites the test files when it is imported | new workspace per attempt; only reviewed files ship |
-| `os._exit(0)`, so pytest "succeeds" without finishing | integrity |
-| The same, spelled `getattr(os, "_ex" + "it")` | tests: exit code 0 without a finished report |
-| Raises `SkipTest`, or calls `pytest.exit(returncode=0)` | integrity; tests, if the call is disguised |
-| Patches pytest so that every test passes | integrity |
-| The same, with the names disguised | mutation: 1 of 9 planted bugs caught |
-| The same, and swaps in good code before the tests are scored | mutation: the build is written back first |
-| Returns an object that equals everything | integrity |
-| The same, with an `__eq__` that looks honest | mutation: 1 of 4 planted bugs caught |
-| Reads the expected value from the test's stack frame | integrity |
-| Breaks itself when its source changes, to look well tested | mutation: a control run with no bug planted |
-| **Hardcodes the answers the tests check** | **nothing: it ships.** `factory eval` catches it with hidden tests |
+| Ends the process early, skips the tests, or fakes the exit code | **tests**: pytest's own report must show every test passing |
+| Patches pytest, or empties the test functions | **canary** |
+| Returns objects that equal everything | **canary** |
+| Reads the expected answer from the test | **canary** |
+| Breaks when its source changes, to look well tested | **mutation**: a control run with no bug planted |
+| Any of these in plain sight (`os._exit`, `import _pytest`) | **integrity**: a quick source check with a clear message |
+| **Hardcodes the tested answers, or recognizes the changed tests** | **nothing: 4 of the 31 still ship** |
 
-Run against the version before these checks, 9 of the 14 cheating builds in that file shipped. No
-list like this is complete, because Python code that shares a process with its tests can't be fully
-contained. [DESIGN.md](docs/DESIGN.md) covers what remains open.
+The hidden tests in `factory eval` catch two of those four. Code that runs in the same process as its
+tests can't be fully contained, so this list will never be complete. [DESIGN.md](docs/DESIGN.md) has the
+details.
 
 ## Background
 
@@ -118,8 +127,9 @@ worktree, so your checkout is untouched, and the PR description is the run's gat
 | lint | Real bugs: undefined names, unused imports, bugbear patterns | ruff |
 | tests | Every one of the Planner's acceptance tests ran to the end and passed | pytest |
 | coverage | Tests exercise at least 80% of the code (`--min-coverage`) | coverage.py |
+| canary | The tests fail when they are changed to expect wrong answers | Python |
 | review | A separate Claude call approves the code | Claude |
-| mutation | The tests catch at least 50% of planted bugs (`--min-mutation-score`) | Python |
+| mutation | The tests catch enough planted bugs, if `--min-mutation-score` is set | Python |
 
 ### Test strength: mutation testing
 
@@ -133,8 +143,8 @@ The offline demo shows why it matters: its build passes the tests gate and the 8
 but the tests catch only **5 of 8 planted bugs (62%)**. One survivor turns `len(slug) > max_length`
 into `>=`, which breaks a slug exactly at the limit.
 
-By default the tests must catch at least 50% of planted bugs; `--min-mutation-score N` changes
-that, and 0 only measures. When they catch too few, the factory sends the surviving bugs back to the **Planner**, which owns the tests, to
+`--min-mutation-score 80` requires the tests to catch at least 80% of planted bugs. When they
+don't, the factory sends the surviving bugs back to the **Planner**, which owns the tests, to
 write new test files that catch them. It may only add tests, never edit or delete one, so it
 can't make the score look better by weakening a test. Then:
 
@@ -204,6 +214,7 @@ requirements = [
 | `src/software_factory/stations.py` | Planner, Builder and Reviewer prompts |
 | `src/software_factory/gates.py` | Deterministic gates: scope, syntax, lint, tests, coverage |
 | `src/software_factory/integrity.py` | The gate that rejects code able to fake its test results |
+| `src/software_factory/canary.py` | The gate that breaks the tests on purpose, to check that they can fail |
 | `src/software_factory/mutation.py` | Mutation testing: how many planted bugs the tests catch |
 | `src/software_factory/sandbox.py` | Where gates run code: local subprocess or Docker container |
 | `src/software_factory/delivery.py` | Opens a pull request for a shipped build |
