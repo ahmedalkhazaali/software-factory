@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["mypy>=1.11"]
+dev = ["mypy>=1.11", "pytest-xdist>=3.6"]
 
 [project.scripts]
 factory = "software_factory.cli:main"

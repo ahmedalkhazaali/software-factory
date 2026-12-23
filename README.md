@@ -219,7 +219,7 @@ requirements = [
 
 ```bash
 pip install -e ".[dev]"
-pytest          # no API key or network needed; about 3 minutes on a Windows laptop
+pytest -n auto  # no API key or network needed; 5 minutes with 8 workers on a Windows laptop
 ruff check .
 mypy
 ```
