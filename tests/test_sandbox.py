@@ -91,6 +91,16 @@ def test_a_docker_failure_is_an_error_not_a_verdict(tmp_path, monkeypatch):
         gates.tests(tmp_path, runner=DockerRunner())
 
 
+@pytest.mark.parametrize("name", [
+    "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANY_OTHER_NAME",
+])
+def test_the_local_runner_passes_on_no_secret(tmp_path, monkeypatch, name):
+    monkeypatch.setenv(name, "s3cret")
+    (tmp_path / "show.py").write_text("import os\nprint(dict(os.environ))\n")
+    code, output = LocalRunner().run(["show"], tmp_path, timeout=20)
+    assert code == 0 and "s3cret" not in output
+
+
 CHILD = "import time; time.sleep(8); open('alive', 'w')"
 SPAWN = f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {CHILD!r}])\n"
 

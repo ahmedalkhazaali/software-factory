@@ -185,7 +185,8 @@ answers, spending can no longer be tracked, so the next call is refused.
 | Risk | Mitigation |
 |---|---|
 | Path traversal in model-chosen file names | `safe_path` rejects absolute paths, drive letters, `..`, and names Windows would rewrite, before any write |
-| Model-written code reading the factory's credentials | Docker: no host environment at all. Local: `ANTHROPIC*` variables stripped |
+| Model-written code reading credentials from the environment | Docker: no host environment at all. Local: only an allowlist of variables Python needs (`HOST_VARIABLES`) |
+| Model-written code reading credentials from disk | Docker: only the workspace is mounted. Local: **not prevented**, and there is network access to send them; this is the main reason to use Docker |
 | Exfiltration or downloads | Docker: `--network none` |
 | Tampering outside the workspace | Docker: read-only root filesystem, only the workspace mounted, all capabilities dropped, `no-new-privileges` |
 | Fork bombs, memory or CPU exhaustion | Docker: `--pids-limit 128`, 512 MB memory, 1 CPU |
