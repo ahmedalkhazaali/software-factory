@@ -38,7 +38,7 @@ builder: attempt 2/3
 mutation: planting bugs to see if the acceptance tests notice
   5/8 mutants caught (62%)
 status: shipped
-4 model calls, 0 input and 0 output tokens (no API cost), 7.94s
+4 model calls, 0 input and 0 output tokens (no API cost), 31.3s
 report: build\slugify\factory-report.json
 ```
 
@@ -156,41 +156,32 @@ can't make the score look better by weakening a test. Then:
 Each round is recorded in the report and the PR description. `--mutants N` sets how many bugs
 to plant (default 30, 0 to skip).
 
-## Measuring the factory
+## Is it better than asking Claude once?
+
+That is the question to ask of any pipeline like this, and the answer may be no: in
+[a 2026 preprint](https://arxiv.org/abs/2610.37700), a planner, coder and reviewer pipeline cost 3.22 times
+as much as a single call and solved no more tasks. What this factory adds is gates that run the code, and the
+option to refuse. So the eval asks: **when it ships, is it right more often, and at what cost?**
 
 ```bash
-factory eval                       # every case in evals/cases, live
-factory eval --only intervals      # one case
-factory eval --demo --only slugify # offline
-factory eval --trials 5 --max-cost 20   # five independent runs per case
+factory eval --baseline --trials 5 --max-cost 30 --sandbox docker   # live
+factory eval --baseline --demo --only slugify                       # offline, canned answers
 ```
 
-Each case in `evals/cases/<name>/` has a `spec.toml`, **hidden tests** the factory
-never sees, and a reference solution. A run that ships is graded again on the
-hidden tests. That catches the failure the factory can't see itself: a Planner
-whose acceptance tests are too weak, so a wrong build passes every gate. The
-summary reports ship rate, hidden-test pass rate, attempts, tokens and estimated
-cost. It also counts builds that **shipped but are wrong**: every gate said yes and the hidden
-tests said no. [SpecBench](https://arxiv.org/abs/2605.21384) measures reward hacking by the same kind
-of gap, between visible and held-out tests. Run it before and after changing a prompt, model or gate to see whether the
-change helped. CI checks that every reference solution passes its own hidden
-tests, and that the hidden tests catch **every** planted bug in the reference, so
-the suite itself stays sound. That second check found two gaps in the hidden tests
-(nothing tested a slug exactly at its length limit, or a fractional rate limit),
-now covered. The summary also reports each build's test strength.
+Each of the 8 cases in `evals/cases/` has a spec, a reference solution, and **hidden tests** the factory never
+sees. `--baseline` gives the same spec to one model call and grades both on the hidden tests. The report has:
 
-One run per case says little, because the model's output varies between runs. A study of 60,000
-agent runs found that single-run scores moved by 2.2 to 6.0 percentage points depending on which run
-was picked ([Bjarnason et al., 2026](https://arxiv.org/abs/2602.07150)). With `--trials N`, each run gets
-its own workspace and output directory, and each case is reported as:
+- **correct when shipped**, shipped but wrong, correct overall, cost per run and cost per correct build,
+  side by side, with intervals and an exact paired test by task. It says so just as plainly when the
+  factory loses, or when the difference could be chance;
+- **whose fault a rejection is**: the Planner's tests also run on the reference solution, because a wrong
+  test makes the factory refuse correct work;
+- per case with `--trials N`: the pass rate with a 95% interval, **pass@k** (at least one of k runs is
+  correct) and **pass^k** (all k are). One run says little: single-run scores moved by 2.2 to 6.0
+  points in [a study of 60,000 agent runs](https://arxiv.org/abs/2602.07150).
 
-- the pass rate on hidden tests, with a 95% Wilson interval, which stays honest for small N
-  (5 out of 5 still means "57% to 100%");
-- **pass@k**, the chance that at least one of k runs is correct, and **pass^k**, the chance that all
-  k are. Both are unbiased estimates, computed over every k-run subset of the N runs;
-- how many runs shipped a wrong build.
-
-No live results are published here yet.
+**No live results are published here yet**, and 8 cases can only show a large difference. CI checks the suite
+itself: every reference solution passes its hidden tests, and those catch every bug planted in it.
 
 ## Writing a spec
 
@@ -219,7 +210,8 @@ requirements = [
 | `src/software_factory/sandbox.py` | Where gates run code: local subprocess or Docker container |
 | `src/software_factory/delivery.py` | Opens a pull request for a shipped build |
 | `src/software_factory/pipeline.py` | The line: retries, feedback, shipping, reporting |
-| `src/software_factory/evals.py` | Eval runner, hidden-test grading and trial statistics |
+| `src/software_factory/evals.py` | Eval runner, hidden-test grading and the report |
+| `src/software_factory/baseline.py`, `comparison.py` | The single-call arm, and the paired comparison with it |
 | `evals/cases/` | Eval cases: spec, hidden tests, reference solution |
 | `docs/DESIGN.md` | Architecture and design decisions |
 
