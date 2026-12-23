@@ -251,9 +251,10 @@ root filesystem, dropped capabilities, and memory, CPU and process limits. Only
 the run's temporary workspace is mounted. A container that hits the timeout is
 killed. CI builds the image and checks each of these limits with escape tests.
 
-The default, `--sandbox local`, runs the same tools in a subprocess with a
-timeout and without `ANTHROPIC*` variables. On a timeout it kills the whole process
-tree. It's fine for the offline demo, but it is not isolation.
+The default, `--sandbox local`, runs the same tools in a subprocess with a timeout, and passes on only
+the environment variables Python needs to start, so tokens in your shell stay out of reach. Your
+**files** don't: generated code runs as you, and can read your SSH keys, credential files and sign-ins,
+and send them anywhere. It's fine for the offline demo, but it is not isolation.
 
 ## License
 

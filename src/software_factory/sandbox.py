@@ -22,6 +22,15 @@ from .errors import InfrastructureError
 
 SANDBOX_IMAGE = "software-factory-sandbox"
 
+# All that generated code gets to see of the host's environment. A list of what to hide would miss
+# the next secret; this one holds what Python and the gate tools need to start.
+HOST_VARIABLES = (
+    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR",
+    "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",  # some Python builds find their own library here
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
+    "APPDATA", "PYTHONUSERBASE",  # where `pip install --user` puts packages
+)
+
 
 class Runner(Protocol):
     def run(self, args: list[str], workspace: Path, timeout: float) -> tuple[int, str]:
@@ -32,7 +41,7 @@ class Runner(Protocol):
 @dataclass(frozen=True)
 class LocalRunner:
     def run(self, args: list[str], workspace: Path, timeout: float) -> tuple[int, str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC")}
+        env = {k: os.environ[k] for k in HOST_VARIABLES if k in os.environ}
         # .pyc validity is mtime (in whole seconds) plus size, so a same-size rewrite within
         # a second would run stale code. Never write bytecode; the sandbox image does the same.
         env["PYTHONDONTWRITEBYTECODE"] = "1"
