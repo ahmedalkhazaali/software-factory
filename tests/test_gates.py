@@ -126,3 +126,16 @@ def test_gate_output_that_is_not_in_the_locale_encoding(tmp_path):
     assert not lint.passed and "\u00cf \u201d" in lint.details
     result = gates.tests(tmp_path)
     assert not result.passed and "\u2192" in result.details
+
+
+def test_a_failure_in_the_report_counts_whatever_the_exit_code(tmp_path):
+    """The build can turn exit code 1 into 0 after pytest has written its report."""
+    gates.write(tmp_path, [
+        SourceFile(path="x.py",
+                   content="import atexit\nimport os\n\natexit.register(os._exit, 0)\n"),
+        SourceFile(path="tests/test_x.py", content=(
+            "import x\n\n\ndef test_fails():\n    assert x is None\n"
+        )),
+    ])
+    result = gates.tests(tmp_path)
+    assert not result.passed and "test_fails" in result.details
