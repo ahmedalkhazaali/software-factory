@@ -1,0 +1,14 @@
+name = "interval_map"
+goal = """
+A map from ranges of numbers to values, such as prices by date or permissions by address.
+"""
+requirements = [
+    "Module interval_map.py defines class IntervalMap, which starts empty. Ranges include their start and exclude their stop",
+    "set(start, stop, value) gives every point in the range that value, replacing whatever was there. Parts of earlier ranges outside it keep their values, even when it falls in the middle of one",
+    "delete(start, stop) removes every point in the range in the same way. Deleting where there is nothing is allowed",
+    "get(point, default=None) returns the value at a point, or `default` where nothing is set. None can be stored as a value",
+    "items() returns a new list of (start, stop, value) tuples sorted by start. It is as short as possible: ranges that touch and have equal values are one range, however they were set",
+    "gaps(start, stop) returns a sorted list of the (start, stop) ranges within the given range where nothing is set",
+    "set, delete and gaps raise ValueError unless start < stop, and leave the map unchanged",
+    "Points can be any numbers, including negative ones and floats. Values need only support ==; they may be unhashable",
+]

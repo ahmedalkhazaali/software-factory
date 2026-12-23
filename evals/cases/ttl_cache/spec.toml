@@ -1,0 +1,15 @@
+name = "ttl_cache"
+goal = """
+An in-memory cache with a fixed capacity, where entries also expire.
+"""
+requirements = [
+    "Module ttl_cache.py defines class TTLCache(capacity, ttl, clock=time.monotonic); ttl is in seconds and time is read only from `clock`",
+    "put(key, value, ttl=None) stores or replaces an entry. The entry lives for `ttl` seconds from now, or for the cache's own ttl if it is None",
+    "An entry has expired once its full ttl has passed: with a ttl of 10, stored at time 0, it is live at 9.9 and gone at 10",
+    "get(key, default=None) returns the value of a live entry, or `default`. A stored None is a value like any other",
+    "get and put make the entry the most recently used. get does not extend the entry's life",
+    "When put adds a new key to a full cache, expired entries make room first. Only if every entry is live is the least recently used one evicted",
+    "Replacing the value of a live key never evicts another entry",
+    "`key in cache` and len(cache) count live entries only, and change neither the order of use nor any expiry",
+    "A capacity below 1, or a ttl that is zero or negative, raises ValueError, in the constructor and in put. A put that raises leaves the cache unchanged",
+]

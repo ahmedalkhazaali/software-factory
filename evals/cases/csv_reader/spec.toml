@@ -1,0 +1,15 @@
+name = "csv_reader"
+goal = """
+A strict CSV parser that says exactly where a malformed file goes wrong.
+"""
+requirements = [
+    "Module csv_reader.py defines parse(text) -> list[list[str]], one list of fields per row, and ParseError, a ValueError with integer attributes `line` and `column`",
+    "Commas separate fields. A row ends at a newline, `\\n` or `\\r\\n`. A newline at the very end of the text does not start another row, and empty text has no rows",
+    "An empty line is a row with one empty field. Rows may have different lengths. Spaces are kept",
+    "A field that starts with a double quote is quoted: it runs to the next lone double quote, and may contain commas and newlines, which are kept exactly as written. Inside it, two double quotes stand for one",
+    "A `\\r` that is not followed by `\\n` is an ordinary character, inside and outside quotes",
+    "A double quote inside a field that did not start with one is an error, located at that quote",
+    "Anything after a closing quote other than a comma, a newline or the end of the text is an error, located at the first such character",
+    "A quoted field that is never closed is an error, located at its opening quote",
+    "`line` and `column` count from 1. Lines are those of the text, so a newline inside a quoted field starts a new line too, and `\\r\\n` is a single line break. If the text has several errors, the first one is reported",
+]
