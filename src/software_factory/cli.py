@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 import io
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
-from .llm import DEFAULT_MODEL, LLM, PRICES, Budget, check_credentials
+from .baseline import OneCall
+from .demo import demo_llm, demo_one_call
+from .llm import DEFAULT_MODEL, LLM, PRICES, Budget, ClaudeLLM, check_credentials
 from .pipeline import Factory
 from .sandbox import Runner, make_runner
 from .spec import Spec
@@ -41,20 +44,15 @@ def _budget(args: argparse.Namespace) -> Budget | None:
     return Budget(args.max_cost)
 
 
+def _llm(args: argparse.Namespace, budget: Budget | None, demo: Callable[[], LLM]) -> LLM:
+    llm = demo() if args.demo else ClaudeLLM(model=args.model, effort=args.effort)
+    return budget.wrap(llm) if budget else llm
+
+
 def _factory(
     args: argparse.Namespace, runner: Runner, budget: Budget | None, on_event=print
 ) -> Factory:
-    llm: LLM
-    if args.demo:
-        from .demo import demo_llm
-
-        llm = demo_llm()
-    else:
-        from .llm import ClaudeLLM
-
-        llm = ClaudeLLM(model=args.model, effort=args.effort)
-    if budget:
-        llm = budget.wrap(llm)
+    llm = _llm(args, budget, demo_llm)
     return Factory(llm, max_attempts=args.max_attempts, min_coverage=args.min_coverage,
                    mutants=args.mutants, min_mutation=args.min_mutation_score,
                    harden_rounds=args.harden_rounds,
@@ -93,11 +91,15 @@ def _eval(args: argparse.Namespace) -> int:
     sandbox, budget = make_runner(args.sandbox), _budget(args)
     results = run_suite(lambda: _factory(args, sandbox, budget, on_event=lambda _m: None),
                         args.suite, args.out, args.only, on_event=print, runner=sandbox,
-                        trials=args.trials)
+                        trials=args.trials,
+                        make_baseline=(lambda: OneCall(_llm(args, budget, demo_one_call)))
+                        if args.baseline else None)
     print()
+    if args.demo:
+        print("Canned answers: this shows the report, and measures nothing.\n")
     print(summarize(results, k))
     print(f"\nreport: {args.out / 'eval-report.json'}")
-    return 0 if results and all(r.hidden_passed for r in results) else 1
+    return 0 if results and all(r.hidden_passed for r in results if r.arm == "factory") else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -116,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("suite", type=Path, nargs="?", default=Path("evals/cases"))
     ev.add_argument("--only", nargs="+", metavar="CASE", help="run only these cases")
     ev.add_argument("--trials", type=int, default=1, help="independent runs of each case")
+    ev.add_argument("--baseline", action="store_true",
+                    help="also answer each case with a single model call, and compare")
     ev.add_argument("--k", type=int, default=None,
                     help="k for pass@k and pass^k (default: 3, or --trials if that is lower)")
     _line_options(ev, "eval-runs")

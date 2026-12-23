@@ -5,22 +5,21 @@ from pathlib import Path
 
 import pytest
 
-from software_factory import Factory, gates
-from software_factory.demo import BUGGY, demo_llm
+from software_factory import Factory, Spec, gates
+from software_factory.baseline import OneCall
+from software_factory.demo import BUGGY, FIXED, demo_llm, demo_one_call
 from software_factory.errors import InfrastructureError
 from software_factory.evals import (
     CaseResult,
     cases,
     hidden_check,
-    pass_at_k,
-    pass_hat_k,
     run_suite,
     summarize,
-    wilson,
 )
 from software_factory.llm import Budget, ScriptedLLM
-from software_factory.models import Build, Plan, Review, SourceFile
+from software_factory.models import Answer, Build, Plan, Review, SourceFile
 from software_factory.mutation import score
+from software_factory.stats import pass_at_k, pass_hat_k, wilson
 
 SUITE = Path(__file__).parents[1] / "evals/cases"
 
@@ -144,8 +143,11 @@ def test_an_exhausted_budget_ends_the_suite_without_counting_the_cut_off_run(tmp
     events = []
     results = run_suite(spend_then_run, SUITE, tmp_path, only=["slugify"], trials=5,
                         on_event=events.append)
-    assert [r.status for r in results] == ["shipped"]
+    assert [r.status for r in results] == ["shipped", "over budget"]
     assert "1 of 5 runs finished" in events[-1]
+    text = summarize(results)
+    assert "correct on hidden tests 1/1" in text
+    assert "1 run was cut off by the budget" in text and "may be too high" in text
 
 
 class Offline(ScriptedLLM):
@@ -179,3 +181,65 @@ def test_the_reason_for_an_errored_run_is_printed(tmp_path):
     run_suite(lambda: Factory(ScriptedLLM()), SUITE, tmp_path, only=["slugify"],
               on_event=events.append)
     assert any("no more Plan responses" in e for e in events)
+
+
+def slugify_run(tests, *builds, approved=True):
+    plan = Plan(summary="", modules=["slugify.py"],
+                tests=[SourceFile(path="tests/test_plan.py", content=tests)])
+    builds = [Build(files=[SourceFile(path="slugify.py", content=b)], notes="") for b in builds]
+    return Factory(ScriptedLLM(plan, *builds, Review(approved=approved, issues=["no"])),
+                   max_attempts=len(builds), mutants=0)
+
+
+@pytest.mark.parametrize(("expected", "accepts"), [("a-b", True), ("a_b", False)])
+def test_wrong_acceptance_tests_are_told_apart_from_a_wrong_build(tmp_path, expected, accepts):
+    """The build is right both times. With a wrong test, the factory refuses it all the same."""
+    tests = (f"from slugify import slugify\n\n\ndef test_it():\n"
+             f"    assert slugify('A b') == {expected!r}\n    assert slugify('a b', 1) == 'a'\n"
+             "    assert slugify('abc', 1) == 'a'\n")
+    [result] = run_suite(lambda: slugify_run(tests, FIXED), SUITE, tmp_path, only=["slugify"])
+
+    assert result.status == ("shipped" if accepts else "rejected")
+    assert result.tests_accept_reference is accepts
+    assert result.refused_correct is not accepts
+    text = summarize([result])
+    if accepts:
+        assert "fail the reference solution: 0/1 runs." in text
+    else:
+        assert "a_b" in result.test_problems
+        assert "1/1 runs (1 rejected, 0 shipped)" in text
+        assert "1 of 1 rejected builds pass the hidden tests" in text
+
+
+def test_tests_for_a_module_only_the_plan_has_are_not_judged(tmp_path):
+    plan = Plan(summary="", modules=["slugify.py", "words.py"], tests=[SourceFile(
+        path="tests/test_words.py",
+        content="from words import W\n\n\ndef test_w():\n    assert W\n",
+    )])
+    llm = ScriptedLLM(plan, Build(files=[], notes=""))
+    [result] = run_suite(lambda: Factory(llm, max_attempts=1), SUITE, tmp_path, only=["slugify"])
+    assert result.status == "rejected" and result.tests_accept_reference is None
+
+
+def test_the_arms_take_turns_and_get_the_same_spec(tmp_path):
+    single = [demo_one_call() for _ in range(3)]
+    unused = iter(single)
+    events = []
+    results = run_suite(lambda: Factory(demo_llm(), mutants=0), SUITE, tmp_path, ["slugify"],
+                        events.append, trials=3, make_baseline=lambda: OneCall(next(unused)))
+
+    assert [r.arm for r in results] == [
+        "factory", "one call", "one call", "factory", "factory", "one call"]
+    assert [r.hidden_passed for r in results if r.arm == "one call"] == [False] * 3
+    assert "== slugify (trial 1/3, one call)" in events
+    assert single[0].prompts == [Spec.from_toml(SUITE / "slugify/spec.toml").render()]
+    text = summarize(results)
+    assert "correct on hidden tests 3/3" in text  # the factory's own rates leave the other arm out
+    assert "3 runs each, on 1 task" in text
+
+
+def test_an_answer_with_an_unsafe_path_is_an_error(tmp_path):
+    llm = ScriptedLLM(Answer(files=[SourceFile(path="../slugify.py", content=FIXED)]))
+    report = OneCall(llm).run(Spec("x", "g", ()), tmp_path / "out")
+    assert report.status == "error" and "unsafe path" in report.error
+    assert not (tmp_path / "slugify.py").exists()

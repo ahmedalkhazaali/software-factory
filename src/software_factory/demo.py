@@ -4,7 +4,7 @@ The first build has a real bug; the tests gate catches it, and the feedback loop
 """
 
 from .llm import ScriptedLLM
-from .models import Build, Plan, Review, SourceFile
+from .models import Answer, Build, Plan, Review, SourceFile
 
 TESTS = '''\
 import pytest
@@ -72,3 +72,8 @@ def demo_llm() -> ScriptedLLM:
         ),
         Review(approved=True, issues=[]),
     )
+
+
+def demo_one_call() -> ScriptedLLM:
+    """The Builder's first, buggy attempt, with nothing to catch it."""
+    return ScriptedLLM(Answer(files=[SourceFile(path="slugify.py", content=BUGGY)]))

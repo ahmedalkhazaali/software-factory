@@ -25,7 +25,7 @@ jobs:
           REQUIRE_SANDBOX: "1"
       - run: coverage report
       - run: factory run evals/cases/slugify/spec.toml --demo --out build/slugify
-      - run: factory eval --demo --only slugify --trials 3
+      - run: factory eval --demo --only slugify --trials 3 --baseline
       - run: factory eval --demo --only slugify --sandbox docker
 
   windows:  # no Linux containers on this runner, so the Docker tests are skipped
