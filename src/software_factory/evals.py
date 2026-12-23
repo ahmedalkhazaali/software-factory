@@ -12,6 +12,7 @@ import shutil
 import tempfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from math import comb, sqrt
 from pathlib import Path
 
 from . import gates
@@ -19,9 +20,6 @@ from .gates import GateResult
 from .pipeline import Factory
 from .sandbox import Runner
 from .spec import Spec
-
-# USD per million (input, output) tokens, for the cost estimate.
-PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0)}
 
 
 @dataclass
@@ -36,6 +34,13 @@ class CaseResult:
     seconds: float
     details: str = ""
     test_strength: float | None = None  # % of planted bugs the Planner's tests caught
+    cost_usd: float | None = 0.0
+    trial: int = 1
+
+    @property
+    def shipped_wrong(self) -> bool:
+        """Every gate approved it, and the hidden tests say it is wrong."""
+        return self.status == "shipped" and not self.hidden_passed
 
 
 def cases(suite: Path, only: list[str] | None = None) -> list[Path]:
@@ -44,18 +49,20 @@ def cases(suite: Path, only: list[str] | None = None) -> list[Path]:
 
 
 def hidden_check(
-    code_dir: Path, case: Path, timeout: float = 60, runner: Runner = gates.LOCAL
+    code_dir: Path, files: list[str], case: Path, timeout: float = 60, runner: Runner = gates.LOCAL
 ) -> GateResult:
-    """Run the case's hidden tests against the given code, without its own tests."""
-    with tempfile.TemporaryDirectory(prefix="factory-eval-") as tmp:
+    """Run the case's hidden tests against `files` from `code_dir`, without the build's own tests.
+
+    Only `files`, because an earlier run may have left others in the same directory.
+    """
+    with tempfile.TemporaryDirectory(prefix="factory-eval-", ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
-        shutil.copytree(
-            code_dir, work, dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns("tests", "factory-report.json", "__pycache__"),
-        )
+        for name in files:
+            if not name.startswith("tests/"):
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(code_dir / name, work / name)
         shutil.copytree(case / "hidden", work / "tests")
-        args = ["pytest", "-q", "-p", "no:cacheprovider", "tests"]
-        return gates.run_tool("hidden", args, work, timeout, runner)
+        return gates.run_pytest("hidden", work, timeout, runner)
 
 
 def run_suite(
@@ -65,15 +72,24 @@ def run_suite(
     only: list[str] | None = None,
     on_event: Callable[[str], None] = lambda _msg: None,
     runner: Runner = gates.LOCAL,
+    trials: int = 1,
 ) -> list[CaseResult]:
-    results = []
-    for case in cases(suite, only):
-        on_event(f"== {case.name}")
-        build_dir = out / case.name
+    """Run every case `trials` times. Each run gets a new factory, workspace and output directory.
+
+    Trials are the outer loop, so if the budget runs out every case has had about as many.
+    """
+    results: list[CaseResult] = []
+    schedule = [(trial, case) for trial in range(1, trials + 1) for case in cases(suite, only)]
+    for trial, case in schedule:
+        on_event(f"== {case.name}" + (f" (trial {trial}/{trials})" if trials > 1 else ""))
+        build_dir = out / case.name / f"trial-{trial}" if trials > 1 else out / case.name
         report = make_factory().run(Spec.from_toml(case / "spec.toml"), build_dir)
+        if report.status == "over budget":  # not a verdict on the factory, so not a result
+            on_event(f"   stopped: {report.error}; {len(results)} of {len(schedule)} runs finished")
+            break
         hidden = (
-            hidden_check(build_dir, case, runner=runner) if report.status == "shipped"
-            else GateResult("hidden", False, "not shipped")
+            hidden_check(build_dir, report.files, case, runner=runner)
+            if report.status == "shipped" else GateResult("hidden", False, "not shipped")
         )
         on_event(f"   {report.status}, hidden tests {'pass' if hidden.passed else 'FAIL'}")
         results.append(CaseResult(
@@ -82,21 +98,71 @@ def run_suite(
             report.error or hidden.details,
             100 * report.mutation["killed"] / report.mutation["total"]
             if report.mutation.get("total") else None,
+            report.cost_usd, trial,
         ))
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "eval-report.json").write_text(
-        json.dumps([asdict(r) for r in results], indent=2), encoding="utf-8"
-    )
+        # After every run, so a crash or Ctrl+C doesn't lose the ones already paid for.
+        (out / "eval-report.json").write_text(
+            json.dumps([asdict(r) for r in results], indent=2), encoding="utf-8"
+        )
     return results
 
 
-def summarize(results: list[CaseResult], model: str | None = None) -> str:
-    n = len(results) or 1
+def pass_at_k(passes: int, trials: int, k: int) -> float:
+    """Chance that at least one of k runs is correct. Unbiased for `passes` out of `trials`:
+    the share of k-run subsets with a pass in them."""
+    return 1 - comb(trials - passes, k) / comb(trials, k)
+
+
+def pass_hat_k(passes: int, trials: int, k: int) -> float:
+    """pass^k, the chance that all k runs are correct, estimated the same way."""
+    return comb(passes, k) / comb(trials, k)
+
+
+def wilson(passes: int, trials: int) -> tuple[float, float]:
+    """95% Wilson score interval for a pass rate; unlike p +/- 2 SE, sound for a few trials."""
+    z = 1.96
+    p, z2n = passes / trials, z * z / trials
+    middle = p + z2n / 2
+    spread = z * sqrt(p * (1 - p) / trials + z2n / (4 * trials))
+    return max(0.0, (middle - spread) / (1 + z2n)), min(1.0, (middle + spread) / (1 + z2n))
+
+
+def plan_k(trials: int, k: int | None) -> int:
+    """The k to report, checked before any run is paid for."""
+    if trials < 1:
+        raise ValueError("--trials must be at least 1")
+    if k is not None and not 1 <= k <= trials:
+        raise ValueError(f"--k must be between 1 and --trials ({trials})")
+    return k or min(3, trials)
+
+
+def summarize(results: list[CaseResult], k: int = 1) -> str:
+    n = len(results)
+    if not n:
+        return "No runs finished."
     shipped = sum(r.status == "shipped" for r in results)
     correct = sum(r.hidden_passed for r in results)
-    tokens_in = sum(r.input_tokens for r in results)
-    tokens_out = sum(r.output_tokens for r in results)
+    wrong = sum(r.shipped_wrong for r in results)
+    errors = sum(r.status == "error" for r in results)
     lines = [
+        *(_per_trial(results, k) if max(r.trial for r in results) > 1 else _per_run(results)),
+        "",
+        f"Shipped {shipped}/{n} ({shipped / n:.0%}); "
+        f"correct on hidden tests {correct}/{n} ({correct / n:.0%}).",
+        f"Shipped but wrong: {wrong}/{n} ({wrong / n:.0%}).",
+    ]
+    if errors:
+        lines.append(f"{errors} of the runs ended in an error; they count as failures above.")
+    costs = [r.cost_usd for r in results if r.cost_usd is not None]
+    if len(costs) < n:
+        lines.append("Estimated cost: unknown (a model without a listed price answered).")
+    elif sum(costs):
+        lines.append(f"Estimated cost: ${sum(costs):.2f}.")
+    return "\n".join(lines)
+
+
+def _per_run(results: list[CaseResult]) -> list[str]:
+    return [
         "| Case | Status | Hidden tests | Test strength | Attempts | Tokens in/out | Seconds |",
         "|---|---|---|---|---|---|---|",
         *(
@@ -105,12 +171,25 @@ def summarize(results: list[CaseResult], model: str | None = None) -> str:
             f"{r.attempts} | {r.input_tokens:,}/{r.output_tokens:,} | {r.seconds:g} |"
             for r in results
         ),
-        "",
-        f"Shipped {shipped}/{len(results)} ({shipped / n:.0%}); "
-        f"correct on hidden tests {correct}/{len(results)} ({correct / n:.0%}).",
     ]
-    if model in PRICES:
-        price_in, price_out = PRICES[model]
-        cost = (tokens_in * price_in + tokens_out * price_out) / 1e6
-        lines.append(f"Estimated cost on {model}: ${cost:.2f}.")
-    return "\n".join(lines)
+
+
+def _per_trial(results: list[CaseResult], k: int) -> list[str]:
+    lines = [
+        f"| Case | Shipped | Correct | 95% interval | pass@{k} | pass^{k} | Shipped but wrong |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for case in dict.fromkeys(r.case for r in results):
+        runs = [r for r in results if r.case == case]
+        m, c = len(runs), sum(r.hidden_passed for r in runs)
+        low, high = wilson(c, m)
+        # A run stopped by the budget can leave a case with fewer than k trials.
+        at_k, hat_k = (
+            (f"{pass_at_k(c, m, k):.0%}", f"{pass_hat_k(c, m, k):.0%}") if m >= k else ("-", "-")
+        )
+        lines.append(
+            f"| {case} | {sum(r.status == 'shipped' for r in runs)}/{m} | {c}/{m} | "
+            f"{low:.0%} to {high:.0%} | {at_k} | {hat_k} | "
+            f"{sum(r.shipped_wrong for r in runs)}/{m} |"
+        )
+    return lines
